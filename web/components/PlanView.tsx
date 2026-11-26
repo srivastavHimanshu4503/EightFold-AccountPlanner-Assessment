@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { SECTION_TITLES, type AccountPlan, type SectionKey, type Source } from "@/lib/schemas";
+import { CitedText } from "./CitedText";
 import { Badge, Card, cn, levelTone } from "./ui";
 import { Button } from "./ui";
 
@@ -73,7 +74,7 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
         {(plan.competitors ?? []).map((c) => (
           <li key={c.name}>
             <span className="font-medium">{c.name}</span>
-            <span className="text-muted-foreground"> · {c.differentiation}</span>
+            <span className="text-muted-foreground"> · <CitedText text={c.differentiation} sources={plan.sources} /></span>
           </li>
         ))}
       </ul>
@@ -86,7 +87,7 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
           <li key={e.name}>
             <span className="font-medium">{e.name}</span>
             <span className="text-muted-foreground">, {e.title}</span>
-            {e.relevance ? <p className="text-muted-foreground">{e.relevance}</p> : null}
+            {e.relevance ? <p className="text-muted-foreground"><CitedText text={e.relevance} sources={plan.sources} /></p> : null}
           </li>
         ))}
       </ul>
@@ -98,7 +99,7 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
       <ul className="list-disc space-y-1.5 pl-5 marker:text-primary">
         {(v as string[]).map((t, i) => (
           <li key={i} className="[overflow-wrap:anywhere]">
-            {t}
+            <CitedText text={t} sources={plan.sources} />
           </li>
         ))}
       </ul>
@@ -109,7 +110,7 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
     <div className="space-y-2 [overflow-wrap:anywhere]">
       {lines.map((l, i) => (
         <p key={i} className={cn(i === 0 && k === "financial_snapshot" && plan.isPublic && "rounded-md bg-muted px-2.5 py-1.5 text-[13px] font-medium tabular-nums")}>
-          {l}
+          <CitedText text={l} sources={plan.sources} />
         </p>
       ))}
     </div>
@@ -124,7 +125,7 @@ export function PlanView({ plan, busy, onRefresh }: { plan: AccountPlan; busy: b
           {plan.warnings!.map((w, i) => (
             <div key={i} className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-              <span>{w}</span>
+              <span><CitedText text={w} sources={plan.sources} /></span>
             </div>
           ))}
         </div>

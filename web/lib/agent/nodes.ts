@@ -25,6 +25,7 @@ import { readPage, type PageDoc } from "@/lib/tools/scrape";
 import { financialFacts, formatMoney, getFinancials } from "@/lib/tools/finance";
 import { buildCharts } from "@/lib/charts/build";
 import { savePlan } from "@/lib/db";
+import { extractIds, normalizeCitations } from "./citations";
 import { UserFacingError } from "./errors";
 import { DATA_RULE, sanitize } from "./sanitize";
 import { makeTools } from "./tools";
@@ -505,23 +506,47 @@ function assemble(state: State, draft: PlanDraft, only: SectionKey[] | null): Ac
     models: state.models ?? {},
   } as AccountPlan;
 
+  // The model cites the evidence numbers it was shown (1..n, in search-hit order). In a section update the
+  // merged plan keeps older sources under their old ids, so translate by URL before anything is saved.
+  const finalByUrl = new Map(merged.sources.map((s) => [s.url, s.id]));
+  const evidenceToFinal = (n: number): number | null => {
+    const hit = state.hits?.[n - 1];
+    return hit ? (finalByUrl.get(hit.url) ?? null) : null;
+  };
+  const cite = (text: string) => normalizeCitations(text, evidenceToFinal);
+  const citeValue = (v: unknown): unknown =>
+    typeof v === "string" ? cite(v) : Array.isArray(v) ? v.map(citeValue) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, citeValue(x)])) : v;
+
   const keys = only ?? [...SECTION_KEYS];
   for (const k of keys) {
-    const v = draft[k];
+    const v = citeValue(draft[k]);
     if (nonEmpty(v)) (merged as unknown as Record<string, unknown>)[k] = v;
   }
   if (draft.company_scores && (!only || only.includes("competitors"))) merged.company_scores = draft.company_scores;
   const validKeys = new Set<string>(SECTION_KEYS);
   const onlyValid = <T,>(rec: Record<string, T> | undefined) =>
     Object.fromEntries(Object.entries(rec ?? {}).filter(([k]) => validKeys.has(k))) as Record<string, T>;
-  merged.confidence = { ...(base?.confidence ?? {}), ...onlyValid(draft.confidence) };
-  merged.citations = { ...(base?.citations ?? {}), ...onlyValid(draft.citations) };
-  merged.warnings = dedupeWarnings([...(only ? (base?.warnings ?? []) : []), ...(draft.warnings ?? [])]);
+  // Rationales and warnings also quote evidence numbers, so they get the same translation as the sections.
+  const citedConfidence = Object.fromEntries(
+    Object.entries(onlyValid(draft.confidence)).map(([k, v]) => [k, { ...v, rationale: cite(v.rationale ?? "") }]),
+  ) as typeof draft.confidence & object;
+  merged.confidence = { ...(base?.confidence ?? {}), ...citedConfidence };
+  const translated = Object.fromEntries(
+    Object.entries(onlyValid(draft.citations)).map(([k, ids]) => [k, [...new Set(ids.map(evidenceToFinal).filter((n): n is number => n !== null))]]),
+  );
+  merged.citations = { ...(base?.citations ?? {}), ...translated };
+  for (const k of keys) {
+    const inText = extractIds(JSON.stringify(merged[k] ?? ""));
+    const all = [...new Set([...(merged.citations[k] ?? []), ...inText])].filter((id) => merged.sources.some((s) => s.id === id)).sort((a, b) => a - b);
+    if (all.length) merged.citations[k] = all;
+    else delete merged.citations[k];
+  }
+  merged.warnings = dedupeWarnings([...(only ? (base?.warnings ?? []) : []), ...(draft.warnings ?? []).map(cite)]);
 
   // Verified numbers beat model prose.
   const verified = verifiedSummary(state);
   if (verified && (!only || only.includes("financial_snapshot"))) {
-    const prose = (draft.financial_snapshot ?? "").trim();
+    const prose = cite((draft.financial_snapshot ?? "").trim());
     merged.financial_snapshot = prose && !prose.includes(verified) ? `${verified}\n${prose}` : verified;
     merged.confidence.financial_snapshot = { level: "HIGH", rationale: "Verified market data from Yahoo Finance." };
   } else if (!fin?.isPublic) {

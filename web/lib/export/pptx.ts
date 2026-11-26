@@ -134,7 +134,11 @@ export async function planToPptx(plan: AccountPlan, charts: ChartBundle): Promis
     ],
     { x: 0.5, y: 1.2, w: 5, colW: [3.3, 1.7], fontSize: 11, border: { type: "solid", color: "E5E7EB", pt: 0.5 } },
   );
-  addBullets(s8, plan.sources.slice(0, 10).map((s) => `${s.title} (${s.domain})`), { x: 6, y: 1.2, w: 6.9, h: 5.5, size: 11 });
+  // Slides cite [n] in their text, so list sources by the same ids, cited ones first, and never drop one that is cited.
+  const cited = new Set(Object.values(plan.citations ?? {}).flat());
+  const ordered = [...plan.sources].sort((a, b) => Number(cited.has(b.id)) - Number(cited.has(a.id)) || a.id - b.id);
+  const shown = ordered.filter((s) => cited.has(s.id)).concat(ordered.filter((s) => !cited.has(s.id))).slice(0, Math.max(10, [...cited].length));
+  addBullets(s8, shown.map((s) => `[${s.id}] ${s.title} (${s.domain})`), { x: 6, y: 1.2, w: 6.9, h: 5.5, size: 10 });
 
   return (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
 }

@@ -261,6 +261,73 @@ describe("research a new company", () => {
   });
 });
 
+describe("inline citations", () => {
+  it("normalises every citation style and derives the citations record from the text", async () => {
+    llm.json.push(
+      route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }),
+      queries,
+      () => fullPlan({
+        company_overview: "Acme builds payment software for enterprises, headquartered in Austin, Texas (source 1) and serving banks【2】.",
+        market_revenue: "Global payments TAM of $2.5T in 2026, growing about 10% a year [S3] [9] [1, 2].",
+        pain_points: ["Rising chargebacks in cross-border sales (sources 1 and 3)", "Manual fraud review slows checkout [2]", "Regulatory pressure on data [estimated]"],
+        citations: { company_overview: [3] },
+      }),
+      critique(),
+    );
+    const plan = (await run("Research Acme")).plan!.plan;
+    expect(plan.company_overview).toBe("Acme builds payment software for enterprises, headquartered in Austin, Texas [1] and serving banks[2].");
+    expect(plan.market_revenue).toBe("Global payments TAM of $2.5T in 2026, growing about 10% a year [3] [1][2].");
+    expect(plan.pain_points).toEqual(["Rising chargebacks in cross-border sales [1][3]", "Manual fraud review slows checkout [2]", "Regulatory pressure on data [estimated]"]);
+    // the model said [3] for the overview; the text cites 1 and 2; both are kept, sorted, and only real ids survive
+    expect(plan.citations?.company_overview).toEqual([1, 2, 3]);
+    expect(plan.citations?.pain_points).toEqual([1, 2, 3]);
+    expect(JSON.stringify(plan)).not.toMatch(/\[9\]|source 1\)|【/);
+  });
+
+  it("normalises citations inside confidence rationales and warnings too", async () => {
+    llm.json.push(
+      route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }),
+      queries,
+      () => fullPlan({
+        confidence: { company_overview: { level: "HIGH", rationale: "Two sources agree (sources 1, 2) and the filing (source 3); ignore (source 9)." } },
+        warnings: ["Pricing is from a third party (source 2).", "Unverifiable claim (source 8)."],
+      }),
+      critique(),
+    );
+    const plan = (await run("Research Acme")).plan!.plan;
+    expect(plan.confidence!.company_overview.rationale).toBe("Two sources agree [1][2] and the filing [3]; ignore.");
+    expect(plan.warnings).toEqual(expect.arrayContaining(["Pricing is from a third party [2].", "Unverifiable claim."]));
+    expect(JSON.stringify(plan)).not.toMatch(/\(source \d/i);
+  });
+
+  it("translates evidence numbers to the right source ids when a section is updated", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const first = await run("Research Acme", { thread: "cite-remap" });
+    const oldSources = first.plan!.plan.sources;
+    expect(oldSources.map((s) => s.id)).toEqual([1, 2, 3]);
+
+    // New search: evidence 1 is a NEW article, evidence 2 is a page the plan already had as source 3.
+    web.hits = [
+      { title: "Brand new article", url: "https://techcrunch.com/new", snippet: "Fresh." },
+      { title: "Acme rivals", url: "https://sec.gov/acme-10k", snippet: "Competitors include Rival One." },
+    ];
+    llm.json.push(
+      route({ intent: "SECTION_UPDATE", section: "competitors" }),
+      () => fullPlan({ competitors: [{ name: "Fresh Rival", differentiation: "Launched this quarter (source 1), confirmed in the filing [2]." }], citations: { competitors: [1, 2] } }),
+      critique(),
+    );
+    const second = await run("Update the competitors section", { thread: "cite-remap" });
+    const after = second.plan!.plan;
+
+    const fresh = after.sources.find((s) => s.url === "https://techcrunch.com/new")!;
+    expect(fresh.id).toBe(4); // appended after the three existing sources, not reusing id 1
+    expect(after.competitors![0].differentiation).toBe("Launched this quarter [4], confirmed in the filing [3].");
+    expect(after.citations?.competitors).toEqual([3, 4]);
+    // untouched sections still cite the original ids
+    expect(after.citations?.company_overview).toEqual(first.plan!.plan.citations?.company_overview);
+  });
+});
+
 describe("updating one section", () => {
   it("changes only that section, merges new sources, and bumps the version", async () => {
     llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());

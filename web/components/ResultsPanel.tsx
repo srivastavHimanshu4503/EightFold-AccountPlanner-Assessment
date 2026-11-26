@@ -1,0 +1,163 @@
+"use client";
+
+import { useState } from "react";
+import { BarChart3, FileDown, FileText, GitCompare, LayoutList, Presentation, Sparkles } from "lucide-react";
+import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
+import { ChartsView } from "./Charts";
+import { CompareView } from "./CompareView";
+import { PlanView } from "./PlanView";
+import { Badge, Button, cn } from "./ui";
+import { PROVIDER_LABEL } from "./types";
+
+export type Tab = "plan" | "charts" | "compare";
+
+const EXPORTS = [
+  { format: "pdf", label: "PDF", icon: FileDown, mime: "application/pdf" },
+  { format: "pptx", label: "Slides", icon: Presentation, mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+  { format: "md", label: "Markdown", icon: FileText, mime: "text/markdown" },
+] as const;
+
+function Empty() {
+  return (
+    <div className="grid h-full place-items-center p-8">
+      <div className="max-w-md space-y-4 text-center">
+        <div className="mx-auto grid size-12 place-items-center rounded-2xl bg-accent text-accent-foreground">
+          <Sparkles className="size-6" aria-hidden />
+        </div>
+        <h2 className="text-lg font-semibold">Your account plan appears here</h2>
+        <p className="text-sm text-muted-foreground">
+          Ask the agent to research a company and state your sales goal. It searches the web, pulls verified market data, writes the plan, checks its own work, and builds charts.
+        </p>
+        <ul className="mx-auto grid max-w-xs gap-1.5 text-left text-sm text-muted-foreground">
+          <li>• Nine plan sections with confidence ratings</li>
+          <li>• Price, revenue, competitor and source charts</li>
+          <li>• Export to PDF, PowerPoint or Markdown</li>
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+export function ResultsPanel({
+  plan,
+  charts,
+  comparison,
+  tab,
+  onTab,
+  busy,
+  onRefresh,
+}: {
+  plan: AccountPlan | null;
+  charts: ChartBundle | null;
+  comparison: Comparison | null;
+  tab: Tab;
+  onTab: (t: Tab) => void;
+  busy: boolean;
+  onRefresh: (text: string) => void;
+}) {
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  if (!plan && !comparison) return <Empty />;
+
+  const tabs: { id: Tab; label: string; icon: typeof LayoutList; show: boolean }[] = [
+    { id: "plan", label: "Plan", icon: LayoutList, show: !!plan },
+    { id: "charts", label: "Charts", icon: BarChart3, show: !!charts },
+    { id: "compare", label: "Compare", icon: GitCompare, show: !!comparison },
+  ];
+  const visible = tabs.filter((t) => t.show);
+  const active = visible.some((t) => t.id === tab) ? tab : (visible[0]?.id ?? "plan");
+
+  const download = async (format: string) => {
+    if (!plan) return;
+    setExporting(format);
+    setExportError(null);
+    try {
+      const res = await fetch(`/api/export/${plan.id}?format=${format}`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `Export failed (${res.status}).`);
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${plan.company.replace(/[^A-Za-z0-9._-]+/g, "_")}_Account_Plan.${format}`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="space-y-3 border-b bg-card/60 px-5 pb-0 pt-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="truncate text-lg font-semibold">{plan?.company ?? "Comparison"}</h2>
+              {plan?.ticker && <Badge tone="primary">{plan.ticker}</Badge>}
+              {plan && <Badge>v{plan.version}</Badge>}
+            </div>
+            {plan && <p className="truncate text-sm text-muted-foreground">Goal: {plan.goal}</p>}
+            {plan && Object.keys(plan.models ?? {}).length > 0 && (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {Object.entries(plan.models).map(([role, m], i) => (
+                  <span key={role}>
+                    {i > 0 && " · "}
+                    {role === "deep" ? "Written by" : "Routed by"} {PROVIDER_LABEL[m.split("/")[0]] ?? m}
+                  </span>
+                ))}
+              </p>
+            )}
+          </div>
+          {plan && (
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Export">
+              {EXPORTS.map(({ format, label, icon: Icon }) => (
+                <Button key={format} size="sm" variant={format === "pdf" ? "primary" : "secondary"} loading={exporting === format} disabled={!!exporting || busy} onClick={() => download(format)}>
+                  {exporting === format ? null : <Icon className="size-4" aria-hidden />}
+                  {label}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+        {exportError && (
+          <p role="alert" className="rounded-md bg-danger/10 px-3 py-1.5 text-xs text-danger">
+            {exportError}
+          </p>
+        )}
+        <div role="tablist" aria-label="Results" className="-mb-px flex gap-1">
+          {visible.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              type="button"
+              id={`tab-${t.id}`}
+              aria-selected={active === t.id}
+              aria-controls={`panel-${t.id}`}
+              onClick={() => onTab(t.id)}
+              className={cn(
+                "flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors",
+                active === t.id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <t.icon className="size-4" aria-hidden />
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div role="tabpanel" id={`panel-${active}`} aria-labelledby={`tab-${active}`} className="min-h-0 flex-1 overflow-y-auto p-5">
+        {active === "plan" && plan && <PlanView plan={plan} busy={busy} onRefresh={onRefresh} />}
+        {active === "charts" && charts && <ChartsView charts={charts} />}
+        {active === "compare" && comparison && <CompareView data={comparison} />}
+      </div>
+    </div>
+  );
+}

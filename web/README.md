@@ -1,0 +1,104 @@
+# Account Planner (Next.js + LangGraph)
+
+A single Next.js app (no separate backend, no CORS) with a **LangGraph.js research agent**, live charts and PDF / PowerPoint / Markdown export. It replaces the Chainlit UI in the parent folder; that app is untouched.
+
+## Run it
+
+```bash
+cd web
+npm install
+cp .env.example .env.local     # then add at least one LLM key
+npm run dev                    # http://localhost:3000
+```
+
+Production without Docker: `npm run build && npm start`. Requires Node 22+ (the SQLite driver needs it).
+
+## Run with Docker
+
+```bash
+cp .env.example .env.local          # add your keys; also set ACCESS_PASSWORD (see below)
+docker compose up --build           # http://localhost:3000
+```
+
+- The image is a multi-stage build that runs as the unprivileged `node` user. Secrets are never baked in: they come from `.env.local` at run time.
+- Saved plans, agent memory and the cookie-signing key live in the `/data` volume (`planner-data` in the compose file), so they survive restarts and rebuilds. Back that volume up if the plans matter.
+- `GET /api/healthz` is the open liveness probe the image's `HEALTHCHECK` uses. It returns `{"ok":true}` and nothing else.
+- The build installs Python and a C++ toolchain in a throwaway stage only, because `better-sqlite3` is compiled when no prebuilt binary matches. The final image does not contain them.
+- Run one container per volume. SQLite does not support several servers writing to the same files, and the in-memory rate limiter is per process. To scale out, move storage to Postgres first.
+- Behind a reverse proxy, forward `Host`/`X-Forwarded-Host` and `X-Forwarded-Proto` so redirects and the `Secure` cookie flag are right, and terminate TLS there (the microphone needs HTTPS).
+
+## Configure models
+
+Set whichever keys you have. The agent skips providers that are not configured.
+
+| Role | Used for | Default order | Env vars |
+|------|----------|---------------|----------|
+| **fast** | intent routing, query planning, critic, follow-up agent | Gemini, Groq, NVIDIA | `GOOGLE_API_KEY`, `GEMINI_MODEL` |
+| **deep** | plan synthesis, section refinement, comparisons | NVIDIA (DeepSeek), Groq, Gemini | `NVIDIA_API_KEY`, `NVIDIA_MODEL`, `NVIDIA_BASE_URL` |
+| fallback + speech | everything when others fail, Whisper voice input | Groq | `GROQ_API_KEY`, `GROQ_MODEL` |
+
+Override the order with `FAST_ORDER` / `DEEP_ORDER` (for example `DEEP_ORDER=groq,nvidia`).
+
+**Check your setup:** open `/api/health` for configuration, or `/api/health?probe=1` to send a tiny request to each provider. For NVIDIA the probe also lists the DeepSeek model IDs your key can call. Copy one into `NVIDIA_MODEL` if the default is not available to you.
+
+**Two things to know**
+
+- **Gemini 2.5 Flash is retired by Google on 2026-12-01** and requests are rerouted to `gemini-3.5-flash-lite`. It is the default because it was requested; set `GEMINI_MODEL` to a current model such as `gemini-3.5-flash-lite` to avoid the silent switch.
+- **Groq's free tier allows about 8,000 tokens per minute.** The agent waits out short rate limits and falls back to another provider when it can, but with Groq as the only provider a full research run can pause for several seconds. Adding a second provider removes this.
+
+Web search uses `SERP_API_KEY` (SerpAPI). Optional `TAVILY_API_KEY` adds a second provider. With no key, search falls back to DuckDuckGo, which is slower and rate limited.
+
+## How the agent works
+
+```
+START → route ─┬─ NEW_COMPANY / SECTION_UPDATE → plan_queries ─┬→ search → scrape ─┐
+               │                                               └→ financials ──────┤  (parallel)
+               │              synthesize ← ────────────────────────────────────────┘
+               │                  ↓
+               │               critic ─┬─ weak sections → refine ─┐
+               │                       └──────────────────────────┴→ visualize → finalize → END
+               ├─ FOLLOWUP ──→ agent ⇄ tools (web_search, read_page, get_financials, get_plan_section) → END
+               ├─ COMPARE  ──→ compare → END
+               └─ OTHER    ──→ reply → END
+```
+
+- **State and memory:** `lib/agent/state.ts`. Conversation memory and the current plan persist per session in a SQLite checkpointer (`data/checkpoints.db`), so follow-ups and section updates survive a server restart.
+- **Streaming:** nodes emit progress through `config.writer`; `/api/chat` forwards it as server-sent events, so the UI shows each step, its duration and which model ran it.
+- **Verified numbers:** for listed companies, revenue, market cap, growth, margins and price history come from Yahoo Finance, not from the model. For private companies the plan says so, caps financial confidence at MEDIUM, and omits price and revenue charts.
+- **Self-review:** a rule-based plus LLM critic flags vague or unsupported sections, and one refine pass rewrites them.
+- **Charts** (`lib/charts/build.ts`, `components/Charts.tsx`): share price, revenue and net income, competitor radar (model estimates, labelled as such), market-cap comparison (real quotes), data confidence, source mix.
+
+## Project layout
+
+```
+app/                 pages and API routes (chat, plans, export, transcribe, health)
+components/          React UI (workspace, chat, plan, charts, compare)
+lib/agent/           LangGraph state, nodes, tools, graph
+lib/llm/             multi-provider model layer with fallback and circuit breaker
+lib/tools/           search, hardened page reader, Yahoo Finance
+lib/export/          PDF (pdfkit), PPTX (pptxgenjs, native charts), Markdown
+lib/charts/          chart data builders
+assets/fonts/        DejaVu fonts so PDFs render curly quotes, €, ₹, → and similar
+lib/identity.ts      per-browser owner cookie (signed)
+lib/access.ts        optional shared-password gate (used by proxy.ts and every API route)
+proxy.ts             redirects signed-out visitors to /login when the gate is on
+Dockerfile           multi-stage image; docker-compose.yml runs it with a data volume
+data/                SQLite files and secret.key, created at runtime (gitignored)
+```
+
+## Security notes
+
+- API keys are read only on the server and are never sent to the browser. `/api/health` returns booleans and model names only.
+- Web pages and tool output are untrusted: they are wrapped in delimited data blocks, delimiter tags are stripped, and the system prompt tells the model not to follow instructions found in them.
+- The page reader blocks non-http(s) URLs, credentials in URLs, localhost, private and link-local addresses (including cloud metadata), re-checks every redirect, and caps the response size.
+- Chat input is validated (length, session id format) and rate limited per IP (`RATE_LIMIT_PER_MINUTE`, default 12). The limiter is in memory, so it applies per server instance.
+- **Saved plans are private per browser.** Each browser gets a random owner id in a signed, httpOnly, SameSite=Lax cookie (`ap_uid`). Plans, exports and the agent's conversation memory are scoped to it, and another owner's plan answers `404` exactly like a missing one. Cross-site POST/DELETE requests are rejected. The signing key is generated on first run and stored in `data/secret.key`; set `AUTH_SECRET` (16+ characters) to use your own, which you need when running several server instances.
+- **Access password (recommended for any shared or public deployment).** Set `ACCESS_PASSWORD` and the whole app, pages and API, requires signing in. Unset, there is no gate, which suits local development. Sign-in sets a signed httpOnly cookie valid for 7 days; changing the password signs everyone out. Failed attempts are slowed and throttled (8 per minute per client and 60 per 15 minutes overall), and the `next` redirect only accepts same-site paths. The gate is enforced twice: by `proxy.ts` before routing and again inside every API handler, so it still holds if one layer is skipped. Use a long random password: it is one shared secret, not per-user accounts.
+- **Per-browser privacy is not login.** Without `ACCESS_PASSWORD`, anyone who can reach the server can still use it and spend your API keys, and clearing cookies orphans that browser's saved plans. This is a shared password, not user accounts: everyone who knows it has the same access to the app and the same API budget, though each browser still sees only its own plans.
+
+## Known limits
+
+- PDF export uses DejaVu, which has no CJK glyphs; those characters become `?`.
+- Voice input needs HTTPS or `http://localhost` (a browser rule) and a Groq key for Whisper.
+- Competitor radar scores are model estimates, not measured data. The UI says so.
+- Only USD-listed competitors appear in the market-cap chart.

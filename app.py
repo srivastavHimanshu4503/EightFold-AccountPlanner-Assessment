@@ -26,7 +26,8 @@ from typing import Optional
 import chainlit as cl
 from dotenv import load_dotenv
 
-from research_agent import ResearchAgent, validate_environment
+from research_agent import ResearchAgent, SQLiteSessionStore, validate_environment
+from pptx_exporter import export_plan_to_pptx
 
 load_dotenv()
 
@@ -126,31 +127,38 @@ def wrap_text(text: str, max_len: int = 88) -> str:
 
 def _format_source_link(src: str) -> str:
     """
-    Converts raw URLs in source references to Markdown link syntax.
+    Converts raw URLs or indexed citations in source references to Markdown link syntax.
 
     Raw URLs are the #1 cause of horizontal scrollbars in Chainlit — they are
     single tokens with no whitespace so the browser cannot wrap them.
     [display text](url) keeps the URL in the href and renders short display text.
 
     Handles:
-      "https://url.com — description"  →  [description](https://url.com)
-      "https://url.com"                →  [url.com](https://url.com)
-      "plain text"                     →  plain text (unchanged)
+      "[1] https://url.com — description"  →  [1] [description](https://url.com)
+      "https://url.com — description"      →  [description](https://url.com)
+      "https://url.com"                    →  [url.com](https://url.com)
+      "plain text"                         →  plain text (unchanged)
     """
     src = str(src).strip()
+    idx_prefix = ""
+    if src.startswith("[") and "]" in src and src.split("]")[0][1:].isdigit():
+        bracket_part, remainder = src.split("]", 1)
+        idx_prefix = f"{bracket_part}] "
+        src = remainder.strip()
+
     if " — " in src and src.split(" — ", 1)[0].startswith("http"):
         url, desc = src.split(" — ", 1)
         url, desc = url.strip(), desc.strip()
         if len(desc) > 72:
             desc = desc[:69] + "..."
-        return f"[{desc}]({url})"
+        return f"{idx_prefix}[{desc}]({url})"
     if src.startswith("http"):
         try:
             domain = src.split("//", 1)[1].split("/")[0]
-            return f"[{domain}]({src})"
+            return f"{idx_prefix}[{domain}]({src})"
         except IndexError:
-            return src
-    return src
+            return f"{idx_prefix}{src}"
+    return f"{idx_prefix}{src}".strip()
 
 
 # ── Plan Section Constants ────────────────────────────────────────────────────
@@ -334,18 +342,23 @@ def export_plan_to_pdf(plan_data: dict) -> Optional[bytes]:
 
         # ── Font Setup (Hybrid Unicode + Fallback) ───────────────────────────
         use_unicode_font = False
-        font_path = os.path.join(os.getcwd(), "DejaVuSans.ttf")
+        font_candidates = [
+            os.path.join(os.getcwd(), "DejaVuSans.ttf"),
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
 
-        if os.path.exists(font_path):
-            try:
-                pdf.add_font("DejaVu", "", font_path, uni=True)
-                pdf.add_font("DejaVu", "B", font_path, uni=True)
-                use_unicode_font = True
-            except Exception:
-                use_unicode_font = False
+        for font_path in font_candidates:
+            if os.path.exists(font_path):
+                try:
+                    pdf.add_font("CustomFont", "", font_path)
+                    pdf.add_font("CustomFont", "B", font_path)
+                    use_unicode_font = True
+                    break
+                except Exception:
+                    continue
 
         def set_font(style="", size=10):
-            font_name = "DejaVu" if use_unicode_font else "Helvetica"
+            font_name = "CustomFont" if use_unicode_font else "Helvetica"
             pdf.set_font(font_name, style, size)
 
         def wrap_long_words(text: str, max_len=60):
@@ -488,13 +501,16 @@ def _should_render_plan(result: dict) -> bool:
 
 
 # ── Session Helpers ───────────────────────────────────────────────────────────
+_session_store = SQLiteSessionStore()
+
 
 def _get_session_agent() -> ResearchAgent:
     """Retrieves the per-session agent, creating a new one if missing."""
     agent = cl.user_session.get("agent")
     if agent is None:
         logger.warning("No agent in session — creating new one.")
-        agent = ResearchAgent()
+        session_id = cl.user_session.get("id") or "default_session"
+        agent = ResearchAgent(session_id=session_id, store=_session_store)
         cl.user_session.set("agent", agent)
     return agent
 
@@ -505,9 +521,10 @@ def _get_session_agent() -> ResearchAgent:
 async def start() -> None:
     """
     Runs once when a user opens the chat.
-    Creates a fresh ResearchAgent per session — never shared globally.
+    Creates a fresh ResearchAgent per session with persistent storage — never shared globally.
     """
-    agent = ResearchAgent()
+    session_id = cl.user_session.get("id") or "default_session"
+    agent = ResearchAgent(session_id=session_id, store=_session_store)
     cl.user_session.set("agent", agent)
 
     await cl.Message(content=(
@@ -520,7 +537,8 @@ async def start() -> None:
         "**Power commands:**\n"
         "- Refresh a section: *'Update competitors'* / *'Regenerate pain points'*\n"
         "- Follow-ups: *'Who is the CFO?'* / *'What are their latest earnings?'*\n"
-        "- Export: *'Download plan as PDF'* / *'Export as Markdown'*"
+        "- Export: *'Download plan as PDF'* / *'Export as Markdown'*\n"
+        "- Quick Demo: *'/demo'* to load an instant sample account plan"
     )).send()
 
 
@@ -552,8 +570,59 @@ async def main(message: cl.Message) -> None:
     if not user_input:
         return
 
+    # ── Quick Demo / Sample Plan Shortcut ─────────────────────────────────────
+    if user_input.lower().strip() in ("/demo", "load demo plan", "demo plan", "sample plan"):
+        sample_plan = {
+            "company_name": "Stripe",
+            "user_goal": "Sell enterprise fraud detection API",
+            "company_overview": "Stripe is a financial infrastructure platform for businesses.",
+            "financial_snapshot": "Revenue: $14B (2023) | Valuation: $65B | YoY Growth: 25%",
+            "market_revenue": "$2.5T Global Digital Payments TAM",
+            "competitors": [
+                "Adyen — unified global omnichannel processor with strong European footprint",
+                "Checkout.com — flexible cloud payment API targeting enterprise merchants",
+            ],
+            "key_executives": [
+                "Patrick Collison — CEO, leads product engineering and infrastructure",
+                "John Collison — President, drives global expansion and enterprise partnerships",
+            ],
+            "strategic_priorities": [
+                "Expanding into accelerated commerce and embedded finance",
+                "Scaling Stripe Connect for enterprise platforms",
+            ],
+            "pain_points": [
+                "Increased fraud vectors across international cross-border transactions",
+                "Dispute rate pressure on SMB merchant onboarding",
+            ],
+            "value_proposition": "Our API cuts cross-border chargebacks by 35% without checkout friction.",
+            "action_plan": [
+                "Schedule meeting with VP of Risk and Payment Operations ahead of Q3 rollout",
+                "Offer a 14-day shadow POC comparing dispute detection accuracy",
+            ],
+            "data_confidence": {
+                "company_overview": "HIGH (verified from official filings)",
+                "financial_snapshot": "HIGH",
+                "competitors": "MEDIUM",
+                "key_executives": "HIGH",
+                "pain_points": "MEDIUM",
+            },
+            "data_warnings": [],
+            "source_references": ["https://stripe.com", "https://reuters.com/stripe-results"],
+        }
+        for k, v in sample_plan.items():
+            agent.state.update_section(k, v)
+        agent.state._rendered_hash = ""
+        result = {
+            "response_type": "plan",
+            "content": "### 📊 Loaded Demo Account Plan for **Stripe**",
+            "plan_changed": True,
+            "suggestions": ["Update pain points", "Download as PDF or PPTX"],
+        }
+        await _dispatch_result(agent, result, user_input)
+        return
+
     # ── Export shortcut ───────────────────────────────────────────────────────
-    export_keywords = {"download", "export", "save", "pdf", "markdown"}
+    export_keywords = {"download", "export", "save", "pdf", "markdown", "pptx", "slide", "slides", "powerpoint"}
     if any(kw in user_input.lower() for kw in export_keywords):
         await _handle_export(agent, user_input)
         return
@@ -630,6 +699,14 @@ async def _dispatch_result(agent: ResearchAgent, result: dict, user_input: str =
         # Only fires when the plan actually changed; prevents redundant re-renders.
         if _should_render_plan(result):
             await _stream_plan_progressively(agent.state.get_current_plan())
+            actions = [
+                cl.Action(name="action_export_pdf", payload={"value": "pdf"}, label="📄 PDF"),
+                cl.Action(name="action_export_pptx", payload={"value": "pptx"}, label="📊 Slides (.pptx)"),
+                cl.Action(name="action_export_md", payload={"value": "markdown"}, label="📝 Markdown"),
+                cl.Action(name="action_refresh_pains", payload={"value": "pain_points"}, label="🔄 Refresh Pain Points"),
+                cl.Action(name="action_refresh_fin", payload={"value": "financial_snapshot"}, label="💰 Refresh Financials"),
+            ]
+            await cl.Message(content="**⚡ Quick Actions:**", actions=actions).send()
 
         # Proactive suggestions rendered as a separate message below the plan
         suggestions = result.get("suggestions", [])
@@ -669,16 +746,35 @@ async def _handle_export(agent: ResearchAgent, user_input: str) -> None:
         plan["company_name"].replace(" ", "_").replace("/", "-").replace("\\", "-")
     )
 
+    want_pptx = any(kw in user_input.lower() for kw in ("pptx", "slide", "slides", "powerpoint", "presentation"))
+    if want_pptx:
+        try:
+            pptx_bytes = export_plan_to_pptx(plan)
+            if pptx_bytes:
+                await cl.Message(
+                    content=f"📊 PowerPoint presentation for **{plan['company_name']}** is ready:",
+                    elements=[
+                        cl.File(
+                            name=f"{company_slug}_Account_Plan.pptx",
+                            content=pptx_bytes,
+                            display="inline",
+                            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        )
+                    ],
+                ).send()
+                return
+        except Exception as exc:
+            logger.error("PPTX export error: %s", exc)
+
     want_pdf = "pdf" in user_input.lower()
 
     if want_pdf:
         pdf_bytes = None
         pdf_error = None
-        async with cl.Step(name="📄 Generating PDF..."):
-            try:
-                pdf_bytes = await _run_in_thread(export_plan_to_pdf, plan)
-            except RuntimeError as exc:
-                pdf_error = str(exc)
+        try:
+            pdf_bytes = export_plan_to_pdf(plan)
+        except Exception as exc:
+            pdf_error = str(exc)
 
         if pdf_bytes:
             await cl.Message(
@@ -694,7 +790,6 @@ async def _handle_export(agent: ResearchAgent, user_input: str) -> None:
             ).send()
             return
         else:
-            # Show the real error reason, not the generic "fpdf2 not installed" message
             if pdf_error:
                 await cl.Message(
                     content=f"⚠️ {pdf_error}\n\nExporting as Markdown instead..."
@@ -808,3 +903,33 @@ async def on_audio_end(*_args, **_kwargs) -> None:
         await cl.Message(
             content=f"⚠️ Audio processing error: {str(exc)}"
         ).send()
+
+
+# ── Action Callbacks ──────────────────────────────────────────────────────────
+
+@cl.action_callback("action_export_pdf")
+async def on_action_export_pdf(action: cl.Action):
+    agent = _get_session_agent()
+    await _handle_export(agent, "pdf")
+
+
+@cl.action_callback("action_export_pptx")
+async def on_action_export_pptx(action: cl.Action):
+    agent = _get_session_agent()
+    await _handle_export(agent, "pptx")
+
+
+@cl.action_callback("action_export_md")
+async def on_action_export_md(action: cl.Action):
+    agent = _get_session_agent()
+    await _handle_export(agent, "markdown")
+
+
+@cl.action_callback("action_refresh_pains")
+async def on_action_refresh_pains(action: cl.Action):
+    await main(cl.Message(content="Update pain points"))
+
+
+@cl.action_callback("action_refresh_fin")
+async def on_action_refresh_fin(action: cl.Action):
+    await main(cl.Message(content="Update financial snapshot"))

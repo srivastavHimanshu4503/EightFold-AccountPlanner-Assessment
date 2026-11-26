@@ -110,6 +110,7 @@ function build(id: ProviderId, o: BuildOpts = {}): BaseChatModel {
   return new ChatGroq({
     model: env.groqModel,
     apiKey: env.groqKey,
+    ...(env.groqBaseUrl ? { baseUrl: env.groqBaseUrl } : {}),
     temperature,
     maxTokens: o.maxTokens,
     // gpt-oss is a reasoning model; keep reasoning short so latency stays low.

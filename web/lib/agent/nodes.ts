@@ -25,6 +25,7 @@ import { readPage, type PageDoc } from "@/lib/tools/scrape";
 import { financialFacts, formatMoney, getFinancials } from "@/lib/tools/finance";
 import { buildCharts } from "@/lib/charts/build";
 import { savePlan } from "@/lib/db";
+import { UserFacingError } from "./errors";
 import { DATA_RULE, sanitize } from "./sanitize";
 import { makeTools } from "./tools";
 import type { State } from "./state";
@@ -111,14 +112,27 @@ function heuristicRoute(input: string, plan: AccountPlan | null) {
   if (update && plan && toSectionKey(update[2])) {
     return { intent: "SECTION_UPDATE" as const, company: plan.company, goal: plan.goal, section: toSectionKey(update[2])!, compare_with: "" };
   }
-  const research = text.match(/\b(?:research|analy[sz]e|account plan for|plan for|profile)\s+(?:on\s+)?([A-Z][\w&.\- ]{1,40}?)(?:[,.:;\u2014\u2013-]|\s+(?:goal|i'?m|we|to sell|pitching)\b|$)/);
-  if (research) return { intent: "NEW_COMPANY" as const, company: research[1].trim(), goal: "", section: "", compare_with: "" };
+  const target = extractCompany(text);
+  if (target) return { intent: "NEW_COMPANY" as const, company: target, goal: "", section: "", compare_with: "" };
   if (/\?\s*$/.test(text) || /^(who|what|when|where|why|how|which|tell me)\b/i.test(text)) {
     return { intent: "FOLLOWUP" as const, company: plan?.company ?? "", goal: "", section: "", compare_with: "" };
   }
   return { intent: "OTHER" as const, company: "", goal: "", section: "", compare_with: "" };
 }
 
+/**
+ * Pulls a company name out of "Research Acme, I'm pitching X" without a model. Used only when every LLM
+ * provider is unavailable, so it favours predictable behaviour over cleverness.
+ */
+export function extractCompany(text: string): string | null {
+  const m = text.match(/\b(?:research|analy[sz]e|profile|account plan (?:for|on)|plan (?:for|on)|look up|investigate)\b\s+(?:on\s+|for\s+|into\s+)?(.+)/i);
+  if (!m) return null;
+  // The name ends at the first separator or at words that start the seller's goal.
+  let name = m[1].split(/\s*[,;:()\u2014\u2013]\s*|\s+-\s+|\.\s|\s+(?:and\s+)?(?:i\s*['\u2019]?\s*m|i\s+am|we\s*['\u2019]?\s*re|we\s+are|we|goal|to\s+sell|so\s+(?:that\s+)?i|because|since|for\s+(?:me|us|my|our|a|an|the)\b|please\b|thanks?\b|as\s+(?:a|an)\b|pitching|selling)\b/i)[0];
+  name = name.replace(/[.!?]+$/, "").replace(/^(?:the\s+company\s+|company\s+)/i, "").trim();
+  if (name.length < 2 || name.length > 60 || name.split(/\s+/).length > 5) return null;
+  // Keep the user's own capitalisation (IBM, iRobot); only title-case a name typed entirely in lowercase.
+  return name === name.toLowerCase() ? name.replace(/\b([a-z])/g, (c) => c.toUpperCase()) : name;}
 function recentConversation(state: State, n = 4): string {
   return state.messages
     .slice(-n)
@@ -413,6 +427,45 @@ ${sourceBlock(state.hits ?? [], state.pages ?? [])}
   });
 }
 
+/**
+ * True when the draft is essentially an admission that the target could not be identified: most sections are
+ * low confidence AND the overview or a warning says there is no reliable information or that it is fictional.
+ */
+export function looksUnidentified(d: PlanDraft): boolean {
+  const levels = Object.entries(d.confidence ?? {}).filter(([k]) => (SECTION_KEYS as readonly string[]).includes(k)).map(([, v]) => v.level);
+  if (levels.length < 4) return false;
+  const lowShare = levels.filter((l) => l === "LOW").length / levels.length;
+  const admits = /\b(fictional|fictitious|no (?:reliable|credible|verifiable|public|usable) (?:public )?(?:information|data|sources?)|(?:could not|couldn.t|cannot|can.t|unable to)(?: be)? (?:identif(?:y|ied)|verif(?:y|ied)|find(?: any)?|locate|determine who)|not (?:a )?real (?:company|enterprise))\b/i;
+  const said = [d.company_overview ?? "", ...(d.warnings ?? [])].some((s) => admits.test(s));
+  return lowShare >= 0.5 && said;
+}
+
+/**
+ * Returns the name of a different company when the overview leads with one that does not match the request
+ * ("Acme Corp" requested, overview begins "Acme United Corporation ..."). Returns null when the names agree
+ * or when the first sentence does not clearly start with a company name.
+ */
+export function mismatchedCompany(requested: string, overview: string): string | null {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w && !["inc", "corp", "corporation", "co", "company", "ltd", "llc", "plc", "group", "the"].includes(w));
+  const asked = norm(requested);
+  if (!asked.length) return null;
+  const lead = overview.trim().match(/^((?:[A-Z][\w&.\-]*(?:\s+|$)){1,6}?)(?:\(|,|\s(?:is|was|are|provides|builds|develops|operates|sells|makes|designs|offers|manufactures|has|creates|delivers|runs)\b)/);
+  if (!lead) return null;
+  const named = norm(lead[1]);
+  if (!named.length) return null;
+  const covers = asked.every((w) => named.includes(w)); // every requested word appears in the name
+  const extra = named.filter((w) => !asked.includes(w));
+  // Same name, or a pure abbreviation/pronoun lead ("It", "The firm"), is fine. A different name with extra words is not.
+  return covers && extra.length === 0 ? null : covers && extra.length > 0 ? lead[1].trim() : named.some((w) => asked.includes(w)) ? lead[1].trim() : null;
+}
+
+/** Only hostnames are echoed back (parsed from URLs), never page text, so nothing untrusted reaches the UI. */
+function insufficientEvidenceMessage(state: State): string {
+  const domains = [...new Set((state.hits ?? []).map((h) => { try { return new URL(h.url).hostname.replace(/^www\./, ""); } catch { return ""; } }).filter(Boolean))].slice(0, 4);
+  const found = domains.length ? ` The search mostly returned ${domains.join(", ")}.` : " The search returned no results.";
+  return `I could not find enough reliable information about "${state.company.slice(0, 80)}" to build an account plan.${found} The name may be unknown, ambiguous or fictional. Try the full company name, add its website (for example "acme.com"), or say what it does.`;
+}
+
 function compactPlan(plan: AccountPlan) {
   const { id: _i, sources: _s, models: _m, version: _v, updatedAt: _u, ...rest } = plan;
   void _i; void _s; void _m; void _v; void _u;
@@ -508,9 +561,27 @@ export async function synthesizeNode(state: State, cfg: Cfg) {
     const key = toSectionKey(state.section);
     const only = key ? [key] : null;
     if (!(state.hits?.length)) c.log("No web sources were found. The plan will rely on model knowledge and be marked low confidence.");
-    const { data, meta } = await runSynthesis(state, { only: only ?? undefined });
+    let result: Awaited<ReturnType<typeof runSynthesis>>;
+    try {
+      result = await runSynthesis(state, { only: only ?? undefined });
+    } catch (err) {
+      // The model answered but had nothing real to put in the required sections. That is a research
+      // outcome (unknown, fictional or ambiguous company), not a provider outage, so say so plainly.
+      if (!only && err instanceof Error && /Plan must include/.test(err.message)) {
+        throw new UserFacingError(insufficientEvidenceMessage(state));
+      }
+      throw err;
+    }
+    const { data, meta } = result;
     c.llm(meta);
+    // The model itself says it could not identify the company (fictional, ambiguous, or nothing found).
+    // Delivering a plan that opens with "this company does not exist" as a success would mislead.
+    if (!only && looksUnidentified(data)) throw new UserFacingError(insufficientEvidenceMessage(state));
     const plan = assemble({ ...state, models: llmModels(state, "deep", meta) }, data, only);
+    const other = only ? null : mismatchedCompany(state.company, plan.company_overview ?? "");
+    if (other) {
+      plan.warnings = [`You asked for "${state.company}", but the sources describe "${other}". Check this is the company you meant; if not, try the full legal name or its website.`, ...(plan.warnings ?? [])];
+    }
     if (!(state.hits?.length)) {
       plan.warnings = [...(plan.warnings ?? []), "No live web sources were available; treat this plan as low confidence."];
       for (const k of Object.keys(plan.confidence ?? {})) plan.confidence![k] = { level: "LOW", rationale: "No web evidence was retrieved." };

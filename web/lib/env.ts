@@ -24,6 +24,10 @@ export const env = {
   get groqKey() {
     return clean(process.env.GROQ_API_KEY);
   },
+  /** Optional override, for a proxy or a local test double. Empty means the provider default. */
+  get groqBaseUrl() {
+    return clean(process.env.GROQ_BASE_URL);
+  },
   get groqModel() {
     return clean(process.env.GROQ_MODEL) || "openai/gpt-oss-120b";
   },

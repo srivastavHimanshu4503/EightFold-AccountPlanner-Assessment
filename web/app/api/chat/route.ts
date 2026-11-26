@@ -3,6 +3,7 @@ import { requireAccess } from "@/lib/access";
 import { getGraph } from "@/lib/agent/graph";
 import { RESET_INPUT } from "@/lib/agent/state";
 import { env } from "@/lib/env";
+import { isUserFacing } from "@/lib/agent/errors";
 import { clientIp, json, rateLimit, sameOrigin } from "@/lib/http";
 import { resolveOwner, withOwnerCookie } from "@/lib/identity";
 import type { AgentEvent } from "@/lib/schemas";
@@ -62,6 +63,11 @@ export async function POST(req: Request) {
             configurable: { thread_id: `${owner.id}:${sessionId}`, owner_id: owner.id, session_id: sessionId },
             streamMode: "custom",
             signal: req.signal,
+            // Shows up in LangSmith when LANGSMITH_TRACING=true (it is a no-op otherwise). Metadata is kept
+            // free of anything that identifies the visitor, and the request text is only in the trace itself.
+            runName: "account-planner",
+            tags: ["account-planner", "web"],
+            metadata: { app: "account-planner-web", message_chars: message.length },
           },
         );
         for await (const ev of graphStream as AsyncIterable<AgentEvent>) send(ev);
@@ -69,7 +75,7 @@ export async function POST(req: Request) {
         if (!req.signal.aborted) {
           const text = err instanceof Error ? err.message : "Unexpected error.";
           console.error("[chat] run failed:", text);
-          send({ type: "error", message: friendlyError(text) });
+          send({ type: "error", message: isUserFacing(err) ? err.message : friendlyError(text) });
         }
       } finally {
         send({ type: "done" });

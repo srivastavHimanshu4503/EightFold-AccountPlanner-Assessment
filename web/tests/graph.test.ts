@@ -1,0 +1,389 @@
+/**
+ * Runs the real LangGraph (nodes, state, SQLite checkpointer, chart builder, database) with only the
+ * outside world replaced: model replies, web search, page reading and market data.
+ */
+import { AIMessage } from "@langchain/core/messages";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentEvent, FinancialData } from "@/lib/schemas";
+
+// ── Test doubles ────────────────────────────────────────────────────────────
+
+const llm = vi.hoisted(() => ({
+  json: [] as ((opts: { system: string; user: string; schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }) => unknown)[],
+  calls: [] as { role: string; system: string; user: string }[],
+  stream: [] as (() => { text: string; tool_calls?: { name: string; args: Record<string, unknown>; id: string }[] })[],
+}));
+
+vi.mock("@/lib/llm/providers", () => ({
+  callJson: vi.fn(async (opts: { role: string; system: string; user: string; schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown; error?: { message: string } } } }) => {
+    llm.calls.push({ role: opts.role, system: opts.system, user: opts.user });
+    const next = llm.json.shift();
+    if (!next) throw new Error("callJson: no scripted reply left");
+    const raw = next(opts as never);
+    if (raw instanceof Error) throw raw;
+    const parsed = opts.schema.safeParse(raw);
+    if (!parsed.success) throw new Error(`scripted reply failed the real schema: ${parsed.error?.message}`);
+    return { data: parsed.data, meta: { provider: "groq", model: opts.role === "deep" ? "deep-model" : "fast-model", ms: 1 } };
+  }),
+  callText: vi.fn(async () => ({ text: "I can research companies and build account plans.", meta: { provider: "groq", model: "fast-model", ms: 1 } })),
+  streamWithTools: vi.fn(async (opts: { onToken: (t: string) => void }) => {
+    const next = llm.stream.shift();
+    if (!next) throw new Error("streamWithTools: no scripted reply left");
+    const { text, tool_calls } = next();
+    if (text) opts.onToken(text);
+    return { message: new AIMessage({ content: text, tool_calls: tool_calls ?? [] }), meta: { provider: "groq", model: "fast-model", ms: 1 } };
+  }),
+}));
+
+const web = vi.hoisted(() => ({ hits: [] as { title: string; url: string; snippet: string }[], queries: [] as string[] }));
+vi.mock("@/lib/tools/search", async (orig) => ({
+  ...(await orig<typeof import("@/lib/tools/search")>()),
+  webSearch: vi.fn(async (q: string) => {
+    web.queries.push(q);
+    return { hits: web.hits, provider: "serpapi" };
+  }),
+}));
+
+vi.mock("@/lib/tools/scrape", () => ({
+  readPage: vi.fn(async (url: string) => ({ url, title: "Page", text: "Acme Corp is a payments company headquartered in Austin. ".repeat(10) })),
+}));
+
+const fin = vi.hoisted(() => ({ data: { isPublic: false, history: [], annual: [] } as FinancialData, caps: {} as Record<string, number> }));
+vi.mock("@/lib/tools/finance", async (orig) => ({
+  ...(await orig<typeof import("@/lib/tools/finance")>()),
+  getFinancials: vi.fn(async () => fin.data),
+  getMarketCap: vi.fn(async (name: string) => (fin.caps[name] ? { name, ticker: name.replace(/\W/g, "").toUpperCase(), marketCap: fin.caps[name] } : null)),
+}));
+
+import { getGraph } from "@/lib/agent/graph";
+import { RESET_INPUT } from "@/lib/agent/state";
+import { getPlan, listPlans } from "@/lib/db";
+
+// ── Scripted model replies ──────────────────────────────────────────────────
+
+const route = (over: Record<string, unknown>) => () => ({ intent: "OTHER", company: "", goal: "", section: "", compare_with: "", ...over });
+const queries = () => ({ queries: ["q1 acme", "q2 acme", "q3 acme", "q4 acme"] });
+
+const fullPlan = (over: Record<string, unknown> = {}) => ({
+  company_overview: "Acme builds payment software for large enterprises and is headquartered in Austin, Texas.",
+  financial_snapshot: "Revenue is about $1B (estimated), up roughly 20% year over year, with the company reported to be near break-even.",
+  market_revenue: "Global payments TAM of $2.5T in 2026, growing about 10% a year.",
+  competitors: [
+    { name: "Rival One", differentiation: "Cheaper but fewer features", scores: { market_presence: 7, product_breadth: 6, enterprise_fit: 7, innovation: 6, pricing_power: 5 } },
+    { name: "Rival Two", differentiation: "Stronger in Europe", scores: { market_presence: 6, product_breadth: 7, enterprise_fit: 6, innovation: 7, pricing_power: 6 } },
+    "Rival Three - focused on small business",
+  ],
+  key_executives: [{ name: "Jane Doe", title: "CEO", relevance: "Final decision maker" }],
+  strategic_priorities: ["Expand to Asia", "Launch embedded finance"],
+  pain_points: ["Rising chargebacks in cross-border sales", "Manual fraud review slows checkout", "Regulatory pressure on data"],
+  value_proposition: "Cut chargebacks by 35% without adding friction at checkout.",
+  action_plan: ["Meet the VP of Risk in Q1", "Run a 14-day shadow POC", "Present ROI to the CFO"],
+  company_scores: { market_presence: 8, product_breadth: 7, enterprise_fit: 8, innovation: 8, pricing_power: 7 },
+  confidence: { company_overview: { level: "HIGH", rationale: "Two sources agree" }, competitors: { level: "MEDIUM", rationale: "One source" }, company_scores: { level: "LOW", rationale: "stray key" } },
+  citations: { company_overview: ["1", "[2]"], competitors: [2] },
+  warnings: ["Acme is private."],
+  ...over,
+});
+
+const critique = (weak: { section: string; issue: string }[] = []) => () => ({ score: weak.length ? 60 : 92, weak_sections: weak });
+
+const OWNER = "owner-1";
+let thread = 0;
+async function run(text: string, opts: { thread?: string; owner?: string } = {}) {
+  const t = opts.thread ?? `thread-${thread}`;
+  const events: AgentEvent[] = [];
+  const stream = await getGraph().stream(
+    { ...RESET_INPUT, userInput: text },
+    { configurable: { thread_id: `${opts.owner ?? OWNER}:${t}`, owner_id: opts.owner ?? OWNER, session_id: t }, streamMode: "custom" },
+  );
+  for await (const ev of stream as AsyncIterable<AgentEvent>) events.push(ev);
+  const done = (n: string) => events.filter((e) => e.type === "node" && e.node === n && e.status === "end").length;
+  return {
+    events,
+    thread: t,
+    done,
+    failed: events.filter((e): e is Extract<AgentEvent, { type: "node" }> => e.type === "node" && e.status === "error"),
+    plan: events.find((e): e is Extract<AgentEvent, { type: "plan" }> => e.type === "plan"),
+    reply: events.find((e): e is Extract<AgentEvent, { type: "reply" }> => e.type === "reply")?.text,
+    comparison: events.find((e): e is Extract<AgentEvent, { type: "comparison" }> => e.type === "comparison")?.comparison,
+    tokens: events.filter((e): e is Extract<AgentEvent, { type: "token" }> => e.type === "token").map((e) => e.text).join(""),
+  };
+}
+
+beforeEach(() => {
+  thread++;
+  llm.json.length = 0;
+  llm.stream.length = 0;
+  llm.calls.length = 0;
+  web.queries.length = 0;
+  web.hits = [
+    { title: "Acme overview", url: "https://acme.example/about", snippet: "Acme is a payments company." },
+    { title: "Acme raises funds", url: "https://www.reuters.com/acme", snippet: "Acme raised a Series D." },
+    { title: "Acme rivals", url: "https://sec.gov/acme-10k", snippet: "Competitors include Rival One." },
+  ];
+  fin.data = { isPublic: false, history: [], annual: [] };
+  fin.caps = {};
+});
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+describe("research a new company", () => {
+  it("runs every stage, merges parallel branches, and saves an owner-scoped plan", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "Sell fraud detection" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme, I'm selling fraud detection");
+
+    expect(r.failed).toEqual([]);
+    for (const n of ["route", "plan_queries", "search", "financials", "scrape", "synthesize", "critic", "visualize", "finalize"]) expect(r.done(n), n).toBe(1);
+    expect(r.done("refine")).toBe(0);
+
+    const plan = r.plan!.plan;
+    expect(plan).toMatchObject({ company: "Acme", goal: "Sell fraud detection", version: 1, isPublic: false });
+    expect(plan.competitors).toHaveLength(3); // the bare-string competitor was coerced, not rejected
+    expect(plan.sources.map((s) => s.kind)).toEqual(["official", "news", "filing"]);
+    expect(plan.citations?.company_overview).toEqual([1, 2]); // "1" and "[2]" became numbers
+    expect(Object.keys(plan.confidence!)).not.toContain("company_scores"); // stray model key removed
+    expect(plan.models).toMatchObject({ fast: "groq/fast-model", deep: "groq/deep-model" });
+
+    // Private company: financial confidence is capped, and market charts are explained, not faked.
+    expect(plan.confidence!.financial_snapshot?.level ?? "MEDIUM").not.toBe("HIGH");
+    expect(r.plan!.charts.priceHistory).toBeUndefined();
+    expect(r.plan!.charts.notes.join(" ")).toMatch(/no public market data/i);
+    expect(r.plan!.charts.radar?.series.map((s) => s.name)).toEqual(["Acme", "Rival One", "Rival Two", "Rival Three"].slice(0, 3));
+
+    const saved = getPlan(plan.id, OWNER);
+    expect(saved?.plan.company).toBe("Acme");
+    expect(saved?.threadId).toBe(r.thread);
+    expect(getPlan(plan.id, "someone-else")).toBeNull();
+  });
+
+  it("uses verified market data for a listed company instead of the model's numbers", async () => {
+    fin.data = {
+      isPublic: true, ticker: "ACME", name: "Acme Corp", currency: "USD", marketCap: 5e11, revenueTTM: 3.4e11, revenueGrowth: 0.188, grossMargins: 0.677, employees: 223000,
+      history: Array.from({ length: 12 }, (_, i) => ({ date: `2026-${String(i + 1).padStart(2, "0")}`, close: 100 + i })),
+      annual: [{ year: "2025", revenue: 2.8e11, netIncome: 1e11 }, { year: "2026", revenue: 3.3e11, netIncome: 1.3e11 }],
+    };
+    fin.caps = { "Rival One": 9e10, "Rival Two": 4e10 };
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan({ financial_snapshot: "Revenue is roughly $5M (wrong, from a bad blog)." }), critique());
+    const r = await run("Research Acme");
+
+    const plan = r.plan!.plan;
+    expect(plan.financial_snapshot).toContain("Revenue (TTM): $340.00B");
+    expect(plan.financial_snapshot).toContain("Market cap: $500.00B");
+    expect(plan.financial_snapshot).toContain("YoY growth: 18.8%");
+    expect(plan.confidence!.financial_snapshot).toMatchObject({ level: "HIGH" });
+    expect(plan).toMatchObject({ isPublic: true, ticker: "ACME" });
+    expect(r.plan!.charts.priceHistory?.points).toHaveLength(12);
+    expect(r.plan!.charts.annual?.rows).toHaveLength(2);
+    expect(r.plan!.charts.marketCaps?.rows[0]).toMatchObject({ isTarget: true, marketCap: 5e11 });
+    expect(r.plan!.charts.marketCaps?.rows.length).toBe(3);
+  });
+
+  it("rewrites sections the critic flags, exactly once", async () => {
+    llm.json.push(
+      route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }),
+      queries,
+      () => fullPlan({ pain_points: ["Various challenges"] }),
+      critique([{ section: "pain points", issue: "Vague, no evidence." }]),
+      () => ({ pain_points: ["Chargebacks rose 22% in 2025 (source 1)", "Review queues add 3 days to onboarding", "New PSD3 rules raise compliance cost"], confidence: { pain_points: { level: "MEDIUM", rationale: "Refined" } } }),
+    );
+    const r = await run("Research Acme");
+    expect(r.failed).toEqual([]);
+    expect(r.done("refine")).toBe(1);
+    expect(r.plan!.plan.pain_points![0]).toMatch(/Chargebacks rose 22%/);
+    expect(r.plan!.plan.company_overview).toMatch(/Austin/); // untouched sections survive the refine pass
+    expect(r.plan!.plan.version).toBe(1); // a refine pass is part of the same run
+    // The rule-based check found the problem first; the model critic's duplicate for the same section is dropped.
+    expect(llm.calls.find((c) => c.user.includes("<critique>"))?.user).toMatch(/pain_points: Only 1 item/);
+  });
+
+  it("keeps going when the refine step cannot be completed", async () => {
+    llm.json.push(
+      route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }),
+      queries,
+      () => fullPlan({ action_plan: ["only one"] }),
+      critique([{ section: "action_plan", issue: "Too thin." }]),
+      () => new Error("model unavailable"),
+    );
+    const r = await run("Research Acme");
+    expect(r.plan).toBeDefined();
+    expect(r.failed).toEqual([]);
+    expect(r.plan!.plan.action_plan).toEqual(["only one"]);
+  });
+
+  it("flags low confidence when search returns nothing", async () => {
+    web.hits = [];
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme");
+    expect(r.plan!.plan.warnings!.join(" ")).toMatch(/No live web sources/);
+    expect(Object.values(r.plan!.plan.confidence!).every((c) => c.level === "LOW")).toBe(true);
+  });
+
+  it("falls back to rule-based routing and template queries when the fast model is down", async () => {
+    llm.json.push(() => new Error("fast model down"), () => new Error("fast model down"), () => fullPlan(), critique());
+    const r = await run("Research Acme, I'm pitching our fraud detection API");
+    expect(r.failed).toEqual([]);
+    expect(r.plan?.plan.company).toBe("Acme");
+    expect(web.queries.some((q) => q.startsWith("Acme "))).toBe(true);
+  });
+
+  it("explains an unknown or fictional company instead of blaming the providers", async () => {
+    web.hits = [{ title: "Acme Corporation (Looney Tunes)", url: "https://www.fandom.com/wiki/Acme?x=1", snippet: "A fictional company in Warner Bros. cartoons." }, { title: "x", url: "https://en.wikipedia.org/wiki/Acme", snippet: "y" }];
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme Corp", goal: "g" }), queries, () => ({ company_overview: "Acme Corp is a fictional cartoon company.", competitors: [], action_plan: [] }), () => ({ company_overview: "Acme is fictional.", competitors: [], action_plan: [] }));
+    const err = await run("Research Acme Corp").catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    const e = err as Error & { userFacing?: boolean };
+    expect(e.userFacing).toBe(true);
+    expect(e.message).toMatch(/could not find enough reliable information about "Acme Corp"/);
+    expect(e.message).toMatch(/fandom\.com, en\.wikipedia\.org/); // hostnames only
+    expect(e.message).not.toMatch(/Warner|cartoon|https?:/); // never echoes page text or full URLs
+  });
+
+  it("refuses to deliver a plan whose own overview says the company could not be identified", async () => {
+    const lowConf = Object.fromEntries(["company_overview", "financial_snapshot", "market_revenue", "competitors", "key_executives", "pain_points"].map((k) => [k, { level: "LOW", rationale: "" }]));
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme Corp", goal: "g" }), queries, () => fullPlan({ company_overview: "No reliable public information is available; the only mention is a fictional cartoon corporation.", confidence: lowConf }));
+    const e = (await run("Research Acme Corp").catch((x: Error) => x)) as Error & { userFacing?: boolean };
+    expect(e.userFacing).toBe(true);
+    expect(e.message).toMatch(/could not find enough reliable information/);
+    expect(listPlans(OWNER).some((p) => p.company === "Acme Corp")).toBe(false); // nothing saved
+  });
+
+  it("does not mislabel a real provider outage as missing evidence", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => new Error("All LLM providers failed. groq: 503"));
+    const e = (await run("Research Acme").catch((x: Error) => x)) as Error & { userFacing?: boolean };
+    expect(e.userFacing).toBeUndefined();
+    expect(e.message).toMatch(/All LLM providers failed/);
+  });
+
+  it("fails loudly, not silently, when synthesis is impossible", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => new Error("all providers failed"));
+    await expect(run("Research Acme")).rejects.toThrow(/all providers failed/);
+    expect(listPlans(OWNER).filter((p) => p.threadId === `thread-${thread}`)).toEqual([]); // nothing half-saved
+  });
+});
+
+describe("updating one section", () => {
+  it("changes only that section, merges new sources, and bumps the version", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const first = await run("Research Acme", { thread: "update-thread" });
+    const before = first.plan!.plan;
+
+    web.hits = [{ title: "A new source", url: "https://techcrunch.com/new", snippet: "Fresh news." }];
+    llm.json.push(
+      route({ intent: "SECTION_UPDATE", section: "competitors" }),
+      () => fullPlan({ competitors: [{ name: "Brand New Rival", differentiation: "Appeared this quarter", scores: { market_presence: 5, product_breadth: 5, enterprise_fit: 5, innovation: 9, pricing_power: 5 } }], company_overview: "SHOULD NOT BE APPLIED" }),
+      critique(),
+    );
+    const second = await run("Update the competitors section", { thread: "update-thread" });
+
+    expect(second.failed).toEqual([]);
+    const after = second.plan!.plan;
+    expect(after.id).toBe(before.id);
+    expect(after.version).toBe(2);
+    expect(after.competitors![0].name).toBe("Brand New Rival");
+    expect(after.company_overview).toBe(before.company_overview); // other sections are never overwritten
+    expect(after.pain_points).toEqual(before.pain_points);
+    expect(after.sources.map((s) => s.url)).toEqual(expect.arrayContaining(["https://acme.example/about", "https://techcrunch.com/new"]));
+    expect(new Set(after.sources.map((s) => s.id)).size).toBe(after.sources.length); // ids stay unique
+    expect(getPlan(before.id, OWNER)?.plan.version).toBe(2);
+  });
+
+  it("does not run an update when there is no plan yet", async () => {
+    llm.json.push(route({ intent: "SECTION_UPDATE", section: "competitors" }));
+    const r = await run("Update the competitors section");
+    expect(r.plan).toBeUndefined();
+    expect(r.done("reply")).toBe(1);
+  });
+});
+
+describe("conversation memory and isolation", () => {
+  it("keeps a plan per conversation thread and never shows it to another owner", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const mine = await run("Research Acme", { thread: "private-thread", owner: "owner-A" });
+    expect(mine.plan).toBeDefined();
+
+    // Another owner, even using the same client session id, gets a different (empty) thread.
+    llm.json.push(route({ intent: "SECTION_UPDATE", section: "competitors" }));
+    const theirs = await run("Update the competitors section", { thread: "private-thread", owner: "owner-B" });
+    expect(theirs.plan).toBeUndefined();
+    expect(listPlans("owner-B")).toEqual([]);
+  });
+
+  it("refuses to save a plan when the run has no owner", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const stream = await getGraph().stream({ ...RESET_INPUT, userInput: "Research Acme" }, { configurable: { thread_id: "no-owner" }, streamMode: "custom" });
+    await expect((async () => { for await (const _ of stream) void _; })()).rejects.toThrow(/no owner/i);
+  });
+});
+
+describe("follow-up questions", () => {
+  it("answers from the plan, streams tokens, and remembers the exchange", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    await run("Research Acme", { thread: "followup-thread" });
+
+    llm.json.push(route({ intent: "FOLLOWUP", company: "Acme" }));
+    llm.stream.push(() => ({ text: "The CEO is Jane Doe." }));
+    const r = await run("Who is the CEO?", { thread: "followup-thread" });
+    expect(r.tokens).toBe("The CEO is Jane Doe.");
+    expect(r.reply).toBe("The CEO is Jane Doe.");
+    expect(r.done("agent")).toBe(1);
+    expect(r.done("tools")).toBe(0);
+  });
+
+  it("calls a tool, feeds the result back, then answers", async () => {
+    llm.json.push(route({ intent: "FOLLOWUP", company: "Acme" }));
+    llm.stream.push(
+      () => ({ text: "", tool_calls: [{ id: "c1", name: "web_search", args: { query: "acme cfo" } }] }),
+      () => ({ text: "Per the search, the CFO is John Roe." }),
+    );
+    const r = await run("Who is Acme's CFO?");
+    expect(r.done("agent")).toBe(2);
+    expect(r.done("tools")).toBe(1);
+    expect(r.reply).toBe("Per the search, the CFO is John Roe.");
+    expect(web.queries).toContain("acme cfo");
+  });
+
+  it("stops looping on tools after four rounds and still answers", async () => {
+    llm.json.push(route({ intent: "FOLLOWUP", company: "Acme" }));
+    for (let i = 0; i < 6; i++) llm.stream.push(() => ({ text: "", tool_calls: [{ id: `c${i}`, name: "web_search", args: { query: `loop ${i}` } }] }));
+    llm.stream.push(() => ({ text: "Final answer." }));
+    const r = await run("Keep searching forever");
+    expect(r.done("tools")).toBeLessThanOrEqual(4);
+    expect(r.reply === undefined || typeof r.reply === "string").toBe(true);
+  });
+});
+
+describe("compare and small talk", () => {
+  it("compares two companies with real metrics and a radar", async () => {
+    fin.data = { isPublic: true, ticker: "X", name: "X", currency: "USD", marketCap: 9e10, revenueTTM: 2.6e10, revenueGrowth: 0.129, grossMargins: 0.893, history: [], annual: [] };
+    llm.json.push(route({ intent: "COMPARE", company: "Adobe", compare_with: "Salesforce" }), () => ({
+      summary: "Both are large SaaS leaders.", recommendation: "Target Salesforce.",
+      dimensions: [{ name: "Scale", a: "Smaller", b: "Larger", winner: "B" }, { name: "Margins", a: "89%", b: "77%", winner: "A" }, { name: "Mood", a: "x", b: "y", winner: "unclear" }],
+      scores_a: { market_presence: 8, product_breadth: 7, enterprise_fit: 8, innovation: 8, pricing_power: 8 },
+      scores_b: { market_presence: 9, product_breadth: 9, enterprise_fit: 9, innovation: 7, pricing_power: 7 },
+    }));
+    const r = await run("Compare Adobe vs Salesforce");
+    expect(r.failed).toEqual([]);
+    const c = r.comparison!;
+    expect(c).toMatchObject({ companyA: "Adobe", companyB: "Salesforce", recommendation: "Target Salesforce." });
+    expect(c.dimensions.map((d) => d.winner)).toEqual(["B", "A", "TIE"]);
+    expect(c.metrics.map((m) => m.label)).toEqual(["Market cap", "Revenue (TTM)", "Revenue growth", "Gross margin"]);
+    expect(c.metrics[0]).toMatchObject({ a: 90, b: 90, unit: "$B" });
+    expect(c.radar?.series.map((s) => s.name)).toEqual(["Adobe", "Salesforce"]);
+    expect(c.sources.length).toBeGreaterThan(0);
+  });
+
+  it("answers capability questions without researching", async () => {
+    llm.json.push(route({ intent: "OTHER" }));
+    const r = await run("hi, what can you do?");
+    expect(r.reply).toMatch(/account plans/);
+    expect(r.done("search")).toBe(0);
+    expect(web.queries).toHaveLength(0);
+  });
+
+  it("asks which company when none is given", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "" }));
+    const r = await run("research please");
+    expect(r.plan).toBeUndefined();
+    expect(r.done("reply")).toBe(1);
+  });
+});

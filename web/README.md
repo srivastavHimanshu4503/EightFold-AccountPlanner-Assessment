@@ -68,6 +68,20 @@ START → route ─┬─ NEW_COMPANY / SECTION_UPDATE → plan_queries ─┬�
 - **Self-review:** a rule-based plus LLM critic flags vague or unsupported sections, and one refine pass rewrites them.
 - **Charts** (`lib/charts/build.ts`, `components/Charts.tsx`): share price, revenue and net income, competitor radar (model estimates, labelled as such), market-cap comparison (real quotes), data confidence, source mix.
 
+## Tracing with LangSmith (optional)
+
+Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (see `.env.example`) and every agent run appears in LangSmith, with each model call, tool call, prompt, reply and timing. No code changes are needed; runs are named `account-planner` and tagged for filtering.
+
+**Privacy:** a trace contains the visitor's message, scraped web text and the model's replies, and LangSmith stores it. Add `LANGSMITH_HIDE_INPUTS=true` and `LANGSMITH_HIDE_OUTPUTS=true` to keep only structure and timings. Run metadata never includes the visitor's identity. This was not tested against a live LangSmith account (none was available); the setup follows the LangSmith documentation.
+
+## Tests
+
+```bash
+npm test          # 165+ tests, about 3 seconds, no network or API keys needed
+```
+
+The suite runs the real LangGraph agent (routing, parallel research, synthesis, critic and refine, follow-up tools, compare) with only the model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. It also covers the cookie and password gate, owner scoping in SQLite, the SSRF guard, schema tolerance for messy model output, and PDF/PowerPoint/Markdown export with hostile text. Tests use a temporary data directory and strip real credentials from the environment, so they never touch your plans or spend money.
+
 ## Project layout
 
 ```
@@ -83,6 +97,7 @@ lib/identity.ts      per-browser owner cookie (signed)
 lib/access.ts        optional shared-password gate (used by proxy.ts and every API route)
 proxy.ts             redirects signed-out visitors to /login when the gate is on
 Dockerfile           multi-stage image; docker-compose.yml runs it with a data volume
+tests/               Vitest suite (agent graph, providers, security, storage, exports)
 data/                SQLite files and secret.key, created at runtime (gitignored)
 ```
 

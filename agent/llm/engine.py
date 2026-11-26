@@ -29,9 +29,9 @@ def sanitize_input(text: str) -> str:
 
 
 class LLMEngine:
-    """LLM orchestration layer backed by Groq (Llama-3.3-70b-versatile)."""
+    """LLM orchestration layer backed by Groq (openai/gpt-oss-120b)."""
 
-    MODEL = "llama-3.3-70b-versatile"
+    MODEL = "openai/gpt-oss-120b"
     MAX_RETRIES = 3
     BASE_RETRY_DELAY = 1.0
     TIMEOUT_SECONDS = 15.0

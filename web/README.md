@@ -101,6 +101,18 @@ tests/               Vitest suite (agent graph, providers, security, storage, ex
 data/                SQLite files and secret.key, created at runtime (gitignored)
 ```
 
+## Exports
+
+| Format | For | Notes |
+|--------|-----|-------|
+| PDF | Reading and sharing | Unicode-safe, with charts and clickable sources |
+| PowerPoint | Presenting | Native, editable charts |
+| Markdown | Docs and wikis | Tables, confidence, linked sources |
+| CSV | Google Sheets, Excel, HubSpot, Salesforce import | One row per account, one column per plan field. Items inside a cell are separated by ` | `. UTF-8 with a byte order mark so Excel shows symbols correctly |
+| JSON | Scripts and integrations | The full plan and chart data, with a `schemaVersion` |
+
+Every plan value comes from a model or a scraped web page, so CSV cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading apostrophe. That stops a spreadsheet from running them as formulas, at the cost of a visible apostrophe on the rare cell that genuinely starts with one of those characters. There is no direct Google Sheets or CRM push: that needs OAuth against your own account, so import the CSV instead.
+
 ## Security notes
 
 - API keys are read only on the server and are never sent to the browser. `/api/health` returns booleans and model names only.

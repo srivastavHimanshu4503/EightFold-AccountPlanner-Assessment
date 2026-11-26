@@ -2,17 +2,25 @@ import { requireAccess } from "@/lib/access";
 import { getPlan } from "@/lib/db";
 import { UUID, json } from "@/lib/http";
 import { resolveOwner, withOwnerCookie } from "@/lib/identity";
+import { planToCsv, planToJson } from "@/lib/export/csv";
 import { planToMarkdown } from "@/lib/export/markdown";
 import { planToPdf } from "@/lib/export/pdf";
 import { planToPptx } from "@/lib/export/pptx";
+import type { AccountPlan, ChartBundle } from "@/lib/schemas";
 
 export const runtime = "nodejs";
 
-const MIME = {
-  pdf: "application/pdf",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  md: "text/markdown; charset=utf-8",
-} as const;
+type Build = (plan: AccountPlan, charts: ChartBundle) => Promise<Uint8Array> | Uint8Array;
+const text = (s: string) => new TextEncoder().encode(s);
+
+/** One entry per supported format: file extension, MIME type, and how to build the bytes. */
+const FORMATS: Record<string, { mime: string; build: Build; fallback?: boolean }> = {
+  pdf: { mime: "application/pdf", build: planToPdf, fallback: true },
+  pptx: { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", build: planToPptx, fallback: true },
+  md: { mime: "text/markdown; charset=utf-8", build: (p) => text(planToMarkdown(p)) },
+  csv: { mime: "text/csv; charset=utf-8", build: (p) => text(planToCsv(p)) },
+  json: { mime: "application/json; charset=utf-8", build: (p, c) => text(planToJson(p, c)) },
+};
 
 export async function GET(req: Request, ctx: RouteContext<"/api/export/[id]">) {
   const denied = requireAccess(req);
@@ -20,7 +28,8 @@ export async function GET(req: Request, ctx: RouteContext<"/api/export/[id]">) {
   const { id } = await ctx.params;
   const format = new URL(req.url).searchParams.get("format") ?? "pdf";
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
-  if (format !== "pdf" && format !== "pptx" && format !== "md") return json({ error: "format must be pdf, pptx or md." }, 400);
+  const spec = Object.hasOwn(FORMATS, format) ? FORMATS[format] : undefined; // own keys only: "constructor" is not a format
+  if (!spec) return json({ error: `format must be one of: ${Object.keys(FORMATS).join(", ")}.` }, 400);
 
   const owner = resolveOwner(req);
   const found = getPlan(id, owner.id);
@@ -28,23 +37,25 @@ export async function GET(req: Request, ctx: RouteContext<"/api/export/[id]">) {
   const { plan, charts } = found;
 
   try {
-    const body: Uint8Array =
-      format === "pdf"
-        ? await planToPdf(plan, charts)
-        : format === "pptx"
-          ? await planToPptx(plan, charts)
-          : new TextEncoder().encode(planToMarkdown(plan));
+    const body = await spec.build(plan, charts);
     const safe = plan.company.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60) || "account";
-    return new Response(body as BodyInit, {
-      headers: {
-        "Content-Type": MIME[format],
-        "Content-Disposition": `attachment; filename="${safe}_Account_Plan.${format}"`,
-        "Cache-Control": "no-store",
-        "Content-Length": String(body.byteLength),
-      },
-    });
+    return withOwnerCookie(
+      new Response(body as BodyInit, {
+        headers: {
+          "Content-Type": spec.mime,
+          "Content-Disposition": `attachment; filename="${safe}_Account_Plan.${format}"`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Length": String(body.byteLength),
+        },
+      }),
+      owner,
+    );
   } catch (err) {
     console.error(`[export:${format}]`, err);
-    return json({ error: `Could not generate the ${format.toUpperCase()}. ${format !== "md" ? "The Markdown export is still available." : ""}` }, 500);
+    return withOwnerCookie(
+      json({ error: `Could not generate the ${format.toUpperCase()}. ${spec.fallback ? "The Markdown, CSV and JSON exports are still available." : ""}`.trim() }, 500),
+      owner,
+    );
   }
 }

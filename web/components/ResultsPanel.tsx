@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { BarChart3, FileDown, FileText, GitCompare, LayoutList, Presentation, Sparkles } from "lucide-react";
+import { BarChart3, Braces, FileDown, FileText, GitCompare, LayoutList, Presentation, Sparkles, Table2 } from "lucide-react";
 import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
 import { ChartsView } from "./Charts";
 import { CompareView } from "./CompareView";
@@ -15,6 +15,8 @@ const EXPORTS = [
   { format: "pdf", label: "PDF", icon: FileDown, mime: "application/pdf" },
   { format: "pptx", label: "Slides", icon: Presentation, mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
   { format: "md", label: "Markdown", icon: FileText, mime: "text/markdown" },
+  { format: "csv", label: "CSV", icon: Table2, mime: "text/csv", hint: "One row per account, for spreadsheets and CRM import" },
+  { format: "json", label: "JSON", icon: Braces, mime: "application/json", hint: "Full plan and chart data, for scripts and integrations" },
 ] as const;
 
 function Empty() {
@@ -117,12 +119,16 @@ export function ResultsPanel({
           </div>
           {plan && (
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Export">
-              {EXPORTS.map(({ format, label, icon: Icon }) => (
-                <Button key={format} size="sm" variant={format === "pdf" ? "primary" : "secondary"} loading={exporting === format} disabled={!!exporting || busy} onClick={() => download(format)}>
+              {EXPORTS.map((x) => {
+                const { format, label, icon: Icon } = x;
+                const hint = "hint" in x ? x.hint : undefined;
+                return (
+                <Button key={format} size="sm" variant={format === "pdf" ? "primary" : "secondary"} loading={exporting === format} disabled={!!exporting || busy} onClick={() => download(format)} title={hint} aria-label={hint ? `${label}: ${hint}` : label}>
                   {exporting === format ? null : <Icon className="size-4" aria-hidden />}
                   {label}
                 </Button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

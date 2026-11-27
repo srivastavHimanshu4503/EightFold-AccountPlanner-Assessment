@@ -2,6 +2,7 @@ import { accessRequired, requireAccess } from "@/lib/access";
 import { env, type ProviderId } from "@/lib/env";
 import { json } from "@/lib/http";
 import { plannedProvider, probeProvider, providerState } from "@/lib/llm/providers";
+import { searchProviderState } from "@/lib/tools/search";
 
 export const runtime = "nodejs";
 
@@ -46,7 +47,10 @@ export async function GET(req: Request) {
     access: { required: accessRequired() },
     providers,
     routing: { fast: plannedProvider("fast"), deep: plannedProvider("deep") },
-    search: { serpapi: !!env.serpKey, tavily: !!env.tavilyKey, duckduckgo: true },
+    search: {
+      order: env.searchOrder(),
+      providers: Object.fromEntries(env.searchOrder().map((id) => [id, searchProviderState(id)])),
+    },
     notes: [
       "gemini-2.5-flash is retired by Google on 2026-12-01 and rerouted to gemini-3.5-flash-lite. Set GEMINI_MODEL to a current model.",
     ],

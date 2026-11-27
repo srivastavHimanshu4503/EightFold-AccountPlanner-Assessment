@@ -340,18 +340,27 @@ export async function financialsNode(state: State, cfg: Cfg) {
 
 // ── 4. Scrape top pages ─────────────────────────────────────────────────────
 
+/** Search-extracted text shorter than this is a snippet, not a page, so the page is fetched as before. */
+const MIN_PREFETCHED_CHARS = 800;
 const SKIP_DOMAINS = /(linkedin|youtube|facebook|instagram|twitter|x\.com|tiktok|reddit|pinterest|quora)\./i;
 
 export async function scrapeNode(state: State, cfg: Cfg) {
   return step(cfg, "scrape", async (c) => {
     const targets = (state.hits ?? []).filter((h) => !SKIP_DOMAINS.test(h.url) && !/\.pdf($|\?)/i.test(h.url)).slice(0, 4);
-    const settled = await Promise.allSettled(targets.map((h) => readPage(h.url, 5000)));
     const pages: PageDoc[] = [];
+    // A search provider that already extracted the page text (Exa does) saves a network round trip and a failure mode.
+    const pending: typeof targets = [];
+    for (const h of targets) {
+      if (h.text && h.text.length >= MIN_PREFETCHED_CHARS) pages.push({ url: h.url, title: h.title, text: h.text.slice(0, 5000) });
+      else pending.push(h);
+    }
+    const reused = pages.length;
+    const settled = await Promise.allSettled(pending.map((h) => readPage(h.url, 5000)));
     settled.forEach((r, i) => {
       if (r.status === "fulfilled") pages.push(r.value);
-      else c.log(`Skipped ${new URL(targets[i].url).hostname}: ${r.reason instanceof Error ? r.reason.message : "failed"}`);
+      else c.log(`Skipped ${new URL(pending[i].url).hostname}: ${r.reason instanceof Error ? r.reason.message : "failed"}`);
     });
-    c.detail(`${pages.length}/${targets.length} pages read`);
+    c.detail(`${pages.length}/${targets.length} pages${reused ? ` (${reused} from search results)` : " read"}`);
     return { pages };
   });
 }

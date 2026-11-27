@@ -2,6 +2,7 @@
 
 export type ProviderId = "gemini" | "nvidia" | "groq";
 export type ModelRole = "fast" | "deep";
+export type SearchProviderId = "exa" | "brave" | "serpapi" | "duckduckgo";
 
 const clean = (v: string | undefined) => (v ?? "").trim();
 
@@ -34,8 +35,21 @@ export const env = {
   get serpKey() {
     return clean(process.env.SERP_API_KEY) || clean(process.env.SERPAPI_API_KEY);
   },
-  get tavilyKey() {
-    return clean(process.env.TAVILY_API_KEY);
+  get exaKey() {
+    return clean(process.env.EXA_API_KEY);
+  },
+  get braveKey() {
+    return clean(process.env.BRAVE_API_KEY) || clean(process.env.BRAVE_SEARCH_API_KEY);
+  },
+  /** Search providers in the order they are tried. DuckDuckGo (no key) is always kept as the last resort. */
+  searchOrder(): SearchProviderId[] {
+    const valid: SearchProviderId[] = ["exa", "brave", "serpapi", "duckduckgo"];
+    const given = clean(process.env.SEARCH_PROVIDERS)
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s): s is SearchProviderId => (valid as string[]).includes(s));
+    const order = given.length ? given : (["exa", "brave", "serpapi"] as SearchProviderId[]);
+    return [...new Set([...order.filter((id) => id !== "duckduckgo"), "duckduckgo" as const])];
   },
   get rateLimitPerMinute() {
     const n = Number(process.env.RATE_LIMIT_PER_MINUTE);

@@ -46,7 +46,18 @@ Override the order with `FAST_ORDER` / `DEEP_ORDER` (for example `DEEP_ORDER=gro
 - **Gemini 2.5 Flash is retired by Google on 2026-12-01** and requests are rerouted to `gemini-3.5-flash-lite`. It is the default because it was requested; set `GEMINI_MODEL` to a current model such as `gemini-3.5-flash-lite` to avoid the silent switch.
 - **Groq's free tier allows about 8,000 tokens per minute.** The agent waits out short rate limits and falls back to another provider when it can, but with Groq as the only provider a full research run can pause for several seconds. Adding a second provider removes this.
 
-Web search uses `SERP_API_KEY` (SerpAPI). Optional `TAVILY_API_KEY` adds a second provider. With no key, search falls back to DuckDuckGo, which is slower and rate limited.
+### Web search
+
+| Provider | Key | Notes |
+| --- | --- | --- |
+| Exa (default) | `EXA_API_KEY` | Free $10/month with no card. Returns page text with each result, so the scraper often skips a fetch. Uses `type: "lite"`. Exa's older `fast` and `instant` types are deprecated aliases. |
+| Brave Search | `BRAVE_API_KEY` | Paid, about $5 per 1000 requests, no free tier. |
+| SerpAPI (legacy) | `SERP_API_KEY` | Used only if set, so existing keys keep working. |
+| DuckDuckGo | none | Always the last resort. Slower and rate limited. |
+
+Providers run in the order `exa, brave, serpapi, duckduckgo`, skipping any without a key. A provider that fails repeatedly is skipped for a while (circuit breaker). Change the order with `SEARCH_PROVIDERS=brave,exa`. `/api/health` shows the order and each provider's state.
+
+Why Exa first: in AIMultiple's independent search API benchmark (10 Nov 2026) it had the best accuracy among the providers tested (82.6%) at about 0.47 s median latency, and Tavily scored lowest, which is why Tavily was removed. Exa and Brave are tested here against local stubs of their documented APIs. They have not been run against the live services.
 
 ## How the agent works
 

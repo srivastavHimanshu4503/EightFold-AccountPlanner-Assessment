@@ -59,6 +59,12 @@ Providers run in the order `exa, brave, serpapi, duckduckgo`, skipping any witho
 
 Why Exa first: in AIMultiple's independent search API benchmark (10 Nov 2026) it had the best accuracy among the providers tested (82.6%) at about 0.47 s median latency, and Tavily scored lowest, which is why Tavily was removed. Exa and Brave are tested here against local stubs of their documented APIs. They have not been run against the live services.
 
+## What changed since the last plan
+
+When a plan has an earlier version, a **Changes** tab appears next to Plan and Charts. Each section update keeps the version it replaces. A plan researched fresh for a company you already have is compared with your most recent earlier plan for that company.
+
+It lists new, removed and changed facts per section, verified figures (revenue, market cap, annual revenue), confidence moves, score moves of a point or more, new or dropped sources, warnings and a changed goal. Rewording is ignored. Items are matched by shared words, and a pair counts as changed only when the wording differs a lot or a number differs. Citation numbers are ignored because they shift between versions. The comparison runs on request from saved data (`GET /api/plans/:id/changes`), so it costs no model calls. Plans saved before this feature have no history until they are updated once.
+
 ## How the agent works
 
 ```

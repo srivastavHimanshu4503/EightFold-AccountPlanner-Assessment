@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
-import { BarChart3, Braces, FileDown, FileText, GitCompare, LayoutList, Presentation, Sparkles, Table2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BarChart3, Braces, FileDown, FileText, GitCompare, History, LayoutList, Presentation, Sparkles, Table2 } from "lucide-react";
 import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
 import { ChartsView } from "./Charts";
+import { ChangesView, type ChangesResponse } from "./ChangesView";
 import { CompareView } from "./CompareView";
 import { PlanView } from "./PlanView";
 import { Badge, Button, Spinner, cn } from "./ui";
 import { PROVIDER_LABEL } from "./types";
 
-export type Tab = "plan" | "charts" | "compare";
+export type Tab = "plan" | "charts" | "compare" | "changes";
 
 const EXPORTS = [
   { format: "pdf", label: "PDF", icon: FileDown, mime: "application/pdf" },
@@ -64,6 +65,25 @@ export function ResultsPanel({
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  // What changed since the previous version. Results are stored with the plan they belong to, so a stale
+  // answer is never shown for another plan and no state has to be reset when the plan changes.
+  const planId = plan?.id;
+  const planVersion = plan?.version;
+  const changeKey = planId ? `${planId}:${planVersion}` : null;
+  const [loaded, setLoaded] = useState<{ key: string; data: ChangesResponse | null } | null>(null);
+  useEffect(() => {
+    if (!planId || !changeKey) return;
+    const ctrl = new AbortController();
+    fetch(`/api/plans/${planId}/changes`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? (r.json() as Promise<ChangesResponse>) : null))
+      .then((data) => setLoaded({ key: changeKey, data }))
+      .catch(() => {
+        if (!ctrl.signal.aborted) setLoaded({ key: changeKey, data: null });
+      });
+    return () => ctrl.abort();
+  }, [planId, changeKey]);
+  const changes = loaded && loaded.key === changeKey && loaded.data?.previous && loaded.data.diff ? loaded.data : null;
+
   // A plan being written live is shown on its own until the finished plan arrives: no tabs, exports or refresh buttons,
   // because none of those can work on something that is not saved yet.
   if (draft && !plan) {
@@ -87,9 +107,10 @@ export function ResultsPanel({
 
   if (!plan && !comparison) return <Empty />;
 
-  const tabs: { id: Tab; label: string; icon: typeof LayoutList; show: boolean }[] = [
+  const tabs: { id: Tab; label: string; icon: typeof LayoutList; show: boolean; count?: number }[] = [
     { id: "plan", label: "Plan", icon: LayoutList, show: !!plan },
     { id: "charts", label: "Charts", icon: BarChart3, show: !!charts },
+    { id: "changes", label: "Changes", icon: History, show: !!changes, count: changes?.diff?.total },
     { id: "compare", label: "Compare", icon: GitCompare, show: !!comparison },
   ];
   const visible = tabs.filter((t) => t.show);
@@ -179,6 +200,7 @@ export function ResultsPanel({
             >
               <t.icon className="size-4" aria-hidden />
               {t.label}
+              {t.count ? <Badge tone="primary">{t.count}</Badge> : null}
             </button>
           ))}
         </div>
@@ -187,6 +209,7 @@ export function ResultsPanel({
       <div role="tabpanel" id={`panel-${active}`} aria-labelledby={`tab-${active}`} className="min-h-0 flex-1 overflow-y-auto p-5">
         {active === "plan" && plan && <PlanView plan={plan} busy={busy} onRefresh={onRefresh} />}
         {active === "charts" && charts && <ChartsView charts={charts} />}
+        {active === "changes" && changes && <ChangesView data={changes} />}
         {active === "compare" && comparison && <CompareView data={comparison} />}
       </div>
     </div>

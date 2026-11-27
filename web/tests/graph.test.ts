@@ -68,7 +68,8 @@ vi.mock("@/lib/tools/finance", async (orig) => ({
 
 import { getGraph } from "@/lib/agent/graph";
 import { RESET_INPUT } from "@/lib/agent/state";
-import { getPlan, listPlans } from "@/lib/db";
+import { getPlan, getPreviousPlan, listPlans } from "@/lib/db";
+import { diffPlans } from "@/lib/diff";
 
 // ── Scripted model replies ──────────────────────────────────────────────────
 
@@ -452,6 +453,16 @@ describe("updating one section", () => {
     expect(after.sources.map((s) => s.url)).toEqual(expect.arrayContaining(["https://acme.example/about", "https://techcrunch.com/new"]));
     expect(new Set(after.sources.map((s) => s.id)).size).toBe(after.sources.length); // ids stay unique
     expect(getPlan(before.id, OWNER)?.plan.version).toBe(2);
+
+    // The replaced version is kept, and comparing it with the new one shows the competitor change and nothing else in the prose.
+    const prev = getPreviousPlan(before.id, OWNER)!;
+    expect(prev.kind).toBe("version");
+    expect(prev.plan.version).toBe(1);
+    const d = diffPlans({ plan: prev.plan, charts: prev.charts }, { plan: after, charts: second.plan!.charts });
+    const s = d.sections.find((x) => x.key === "competitors")!;
+    expect(s.added).toEqual(["Brand New Rival \u2014 Appeared this quarter"]);
+    expect(d.sections.map((x) => x.key)).not.toContain("company_overview");
+    expect(d.sources.added.map((x) => x.url)).toEqual(["https://techcrunch.com/new"]);
   });
 
   it("does not run an update when there is no plan yet", async () => {

@@ -104,7 +104,7 @@ let thread = 0;
 async function run(text: string, opts: { thread?: string; owner?: string } = {}) {
   const t = opts.thread ?? `thread-${thread}`;
   const events: AgentEvent[] = [];
-  const stream = await getGraph().stream(
+  const stream = await (await getGraph()).stream(
     { ...RESET_INPUT, userInput: text },
     { configurable: { thread_id: `${opts.owner ?? OWNER}:${t}`, owner_id: opts.owner ?? OWNER, session_id: t }, streamMode: "custom" },
   );
@@ -164,10 +164,10 @@ describe("research a new company", () => {
     expect(r.plan!.charts.notes.join(" ")).toMatch(/no public market data/i);
     expect(r.plan!.charts.radar?.series.map((s) => s.name)).toEqual(["Acme", "Rival One", "Rival Two", "Rival Three"].slice(0, 3));
 
-    const saved = getPlan(plan.id, OWNER);
+    const saved = await getPlan(plan.id, OWNER);
     expect(saved?.plan.company).toBe("Acme");
     expect(saved?.threadId).toBe(r.thread);
-    expect(getPlan(plan.id, "someone-else")).toBeNull();
+    expect(await getPlan(plan.id, "someone-else")).toBeNull();
   });
 
   it("uses verified market data for a listed company instead of the model's numbers", async () => {
@@ -258,7 +258,7 @@ describe("research a new company", () => {
     const e = (await run("Research Acme Corp").catch((x: Error) => x)) as Error & { userFacing?: boolean };
     expect(e.userFacing).toBe(true);
     expect(e.message).toMatch(/could not find enough reliable information/);
-    expect(listPlans(OWNER).some((p) => p.company === "Acme Corp")).toBe(false); // nothing saved
+    expect((await listPlans(OWNER)).some((p) => p.company === "Acme Corp")).toBe(false); // nothing saved
   });
 
   it("does not mislabel a real provider outage as missing evidence", async () => {
@@ -271,7 +271,7 @@ describe("research a new company", () => {
   it("fails loudly, not silently, when synthesis is impossible", async () => {
     llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => new Error("all providers failed"));
     await expect(run("Research Acme")).rejects.toThrow(/all providers failed/);
-    expect(listPlans(OWNER).filter((p) => p.threadId === `thread-${thread}`)).toEqual([]); // nothing half-saved
+    expect((await listPlans(OWNER)).filter((p) => p.threadId === `thread-${thread}`)).toEqual([]); // nothing half-saved
   });
 });
 
@@ -425,7 +425,7 @@ describe("live plan streaming", () => {
     llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan({ action_plan: [] }), () => new Error("model unavailable"));
     const r = await run("Research Acme").catch((e: Error) => e);
     expect(r).toBeInstanceOf(Error);
-    expect(listPlans(OWNER).some((p) => p.threadId === `thread-${thread}`)).toBe(false);
+    expect((await listPlans(OWNER)).some((p) => p.threadId === `thread-${thread}`)).toBe(false);
   });
 });
 
@@ -452,10 +452,10 @@ describe("updating one section", () => {
     expect(after.pain_points).toEqual(before.pain_points);
     expect(after.sources.map((s) => s.url)).toEqual(expect.arrayContaining(["https://acme.example/about", "https://techcrunch.com/new"]));
     expect(new Set(after.sources.map((s) => s.id)).size).toBe(after.sources.length); // ids stay unique
-    expect(getPlan(before.id, OWNER)?.plan.version).toBe(2);
+    expect((await getPlan(before.id, OWNER))?.plan.version).toBe(2);
 
     // The replaced version is kept, and comparing it with the new one shows the competitor change and nothing else in the prose.
-    const prev = getPreviousPlan(before.id, OWNER)!;
+    const prev = (await getPreviousPlan(before.id, OWNER))!;
     expect(prev.kind).toBe("version");
     expect(prev.plan.version).toBe(1);
     const d = diffPlans({ plan: prev.plan, charts: prev.charts }, { plan: after, charts: second.plan!.charts });
@@ -483,12 +483,12 @@ describe("conversation memory and isolation", () => {
     llm.json.push(route({ intent: "SECTION_UPDATE", section: "competitors" }));
     const theirs = await run("Update the competitors section", { thread: "private-thread", owner: "owner-B" });
     expect(theirs.plan).toBeUndefined();
-    expect(listPlans("owner-B")).toEqual([]);
+    expect(await listPlans("owner-B")).toEqual([]);
   });
 
   it("refuses to save a plan when the run has no owner", async () => {
     llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
-    const stream = await getGraph().stream({ ...RESET_INPUT, userInput: "Research Acme" }, { configurable: { thread_id: "no-owner" }, streamMode: "custom" });
+    const stream = await (await getGraph()).stream({ ...RESET_INPUT, userInput: "Research Acme" }, { configurable: { thread_id: "no-owner" }, streamMode: "custom" });
     await expect((async () => { for await (const _ of stream) void _; })()).rejects.toThrow(/no owner/i);
   });
 });

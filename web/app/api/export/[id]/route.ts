@@ -32,7 +32,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/export/[id]">) {
   if (!spec) return json({ error: `format must be one of: ${Object.keys(FORMATS).join(", ")}.` }, 400);
 
   const owner = resolveOwner(req);
-  const found = getPlan(id, owner.id);
+  const found = await getPlan(id, owner.id);
   if (!found) return withOwnerCookie(json({ error: "Plan not found." }, 404), owner);
   const { plan, charts } = found;
 

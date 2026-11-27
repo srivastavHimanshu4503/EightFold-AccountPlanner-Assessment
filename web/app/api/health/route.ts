@@ -1,7 +1,9 @@
 import { accessRequired, requireAccess } from "@/lib/access";
+import { backend } from "@/lib/db";
 import { env, type ProviderId } from "@/lib/env";
 import { json } from "@/lib/http";
 import { plannedProvider, probeProvider, providerState } from "@/lib/llm/providers";
+import { pgPool } from "@/lib/pg";
 import { searchProviderState } from "@/lib/tools/search";
 
 export const runtime = "nodejs";
@@ -25,9 +27,21 @@ async function nvidiaModels(): Promise<{ deepseek: string[]; error?: string }> {
   }
 }
 
+/** With Postgres, checks that the database answers. Never includes the connection string. */
+async function storageStatus(probe: boolean) {
+  const kind = backend();
+  if (kind === "sqlite" || !probe) return { backend: kind };
+  try {
+    await pgPool().query("SELECT 1");
+    return { backend: kind, reachable: true };
+  } catch (err) {
+    return { backend: kind, reachable: false, error: err instanceof Error ? err.message : "failed" };
+  }
+}
+
 /**
  * GET /api/health            -> configuration only (no network calls, no secrets)
- * GET /api/health?probe=1    -> also sends a tiny request to each configured provider
+ * GET /api/health?probe=1    -> also sends a tiny request to each configured provider and to the database
  */
 export async function GET(req: Request) {
   const denied = requireAccess(req);
@@ -45,6 +59,7 @@ export async function GET(req: Request) {
   );
   return json({
     access: { required: accessRequired() },
+    storage: await storageStatus(probe),
     providers,
     routing: { fast: plannedProvider("fast"), deep: plannedProvider("deep") },
     search: {

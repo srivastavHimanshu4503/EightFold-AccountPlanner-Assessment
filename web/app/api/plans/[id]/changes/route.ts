@@ -18,10 +18,10 @@ export async function GET(req: Request, ctx: RouteContext<"/api/plans/[id]/chang
   const { id } = await ctx.params;
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
   const owner = resolveOwner(req);
-  const current = getPlan(id, owner.id);
+  const current = await getPlan(id, owner.id);
   if (!current) return withOwnerCookie(json({ error: "Plan not found." }, 404), owner);
 
-  const prev = getPreviousPlan(id, owner.id);
+  const prev = await getPreviousPlan(id, owner.id);
   if (!prev) return withOwnerCookie(json({ previous: null }), owner);
 
   return withOwnerCookie(

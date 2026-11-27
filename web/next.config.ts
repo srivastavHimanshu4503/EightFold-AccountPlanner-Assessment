@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   // Native / filesystem-heavy packages must not be bundled into route handlers.
   serverExternalPackages: [
     "better-sqlite3",
+    "pg",
+    "@langchain/langgraph-checkpoint-postgres",
     "pdfkit",
     "fontkit",
     "pptxgenjs",

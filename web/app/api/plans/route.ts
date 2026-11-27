@@ -9,5 +9,5 @@ export async function GET(req: Request) {
   const denied = requireAccess(req);
   if (denied) return denied;
   const owner = resolveOwner(req);
-  return withOwnerCookie(json({ plans: listPlans(owner.id) }), owner);
+  return withOwnerCookie(json({ plans: await listPlans(owner.id) }), owner);
 }

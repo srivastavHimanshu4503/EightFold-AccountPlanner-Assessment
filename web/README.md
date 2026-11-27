@@ -24,8 +24,25 @@ docker compose up --build           # http://localhost:3000
 - Saved plans, agent memory and the cookie-signing key live in the `/data` volume (`planner-data` in the compose file), so they survive restarts and rebuilds. Back that volume up if the plans matter.
 - `GET /api/healthz` is the open liveness probe the image's `HEALTHCHECK` uses. It returns `{"ok":true}` and nothing else.
 - The build installs Python and a C++ toolchain in a throwaway stage only, because `better-sqlite3` is compiled when no prebuilt binary matches. The final image does not contain them.
-- Run one container per volume. SQLite does not support several servers writing to the same files, and the in-memory rate limiter is per process. To scale out, move storage to Postgres first.
+- With the default SQLite storage, run one container per volume: SQLite does not support several servers writing to the same files. To run several instances, use Postgres (next section).
 - Behind a reverse proxy, forward `Host`/`X-Forwarded-Host` and `X-Forwarded-Proto` so redirects and the `Secure` cookie flag are right, and terminate TLS there (the microphone needs HTTPS).
+
+## Run on Postgres (several instances)
+
+By default plans and the agent's conversation memory are SQLite files under `DATA_DIR`. Set `DATABASE_URL` and both move to Postgres, so any number of instances can serve the same users.
+
+```bash
+POSTGRES_PASSWORD=<letters and digits> AUTH_SECRET=<20+ random characters> \
+  docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+```
+
+Without Docker, set `DATABASE_URL=postgresql://user:pass@host:5432/db` (add `?sslmode=require` for a hosted database) and `AUTH_SECRET` in `.env.local`. Tables are created on first start, and instances starting together do not race (a Postgres advisory lock serialises setup). `PG_POOL_MAX` (default 10) sets connections per instance, so keep instances × `PG_POOL_MAX` below the server's `max_connections`.
+
+- **`AUTH_SECRET` is required with Postgres and must be the same on every instance.** It signs the cookie that identifies each browser. With a key file per instance, a cookie issued by one instance would be rejected by another, and the app refuses to start without it.
+- **Existing SQLite data is not migrated.** Switching starts with an empty plan list. Your SQLite files are untouched, so you can switch back. Plan ownership is tied to the cookie signing key, which would not carry over, so a copy would not make the old plans reachable.
+- **Still per instance:** the chat rate limiter, the sign-in throttle, and the circuit breakers that skip a failing model or search provider. With N instances the effective rate limit is N times higher.
+- `GET /api/health?probe=1` reports `storage: { backend, reachable }` and never includes the connection string.
+- The same contract tests run against both backends. `TEST_DATABASE_URL=postgresql://... npm test` adds the Postgres store tests, and `TEST_BACKEND=postgres` as well runs the whole suite, including the agent graph, on Postgres. Use a database you do not mind writing to.
 
 ## Configure models
 
@@ -83,7 +100,7 @@ START → route ─┬─ NEW_COMPANY / SECTION_UPDATE → plan_queries ─┬�
                └─ OTHER    ──→ reply → END
 ```
 
-- **State and memory:** `lib/agent/state.ts`. Conversation memory and the current plan persist per session in a SQLite checkpointer (`data/checkpoints.db`), so follow-ups and section updates survive a server restart.
+- **State and memory:** `lib/agent/state.ts`. Conversation memory and the current plan persist per session in a checkpointer, so follow-ups and section updates survive a server restart: a SQLite file (`data/checkpoints.db`) by default, Postgres when `DATABASE_URL` is set.
 - **Streaming:** nodes emit progress through `config.writer`; `/api/chat` forwards it as server-sent events, so the UI shows each step, its duration and which model ran it.
 - **Verified numbers:** for listed companies, revenue, market cap, growth, margins and price history come from Yahoo Finance, not from the model. For private companies the plan says so, caps financial confidence at MEDIUM, and omits price and revenue charts.
 - **Self-review:** a rule-based plus LLM critic flags vague or unsupported sections, and one refine pass rewrites them.
@@ -98,7 +115,7 @@ Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (see `.env.example`) and ev
 ## Tests
 
 ```bash
-npm test          # 165+ tests, about 3 seconds, no network or API keys needed
+npm test          # 370+ tests, about 5 seconds, no network or API keys needed (Postgres tests are skipped unless TEST_DATABASE_URL is set)
 ```
 
 The suite runs the real LangGraph agent (routing, parallel research, synthesis, critic and refine, follow-up tools, compare) with only the model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. It also covers the cookie and password gate, owner scoping in SQLite, the SSRF guard, schema tolerance for messy model output, and PDF/PowerPoint/Markdown export with hostile text. Tests use a temporary data directory and strip real credentials from the environment, so they never touch your plans or spend money.
@@ -152,7 +169,7 @@ Every plan value comes from a model or a scraped web page, so CSV cells that sta
 - Web pages and tool output are untrusted: they are wrapped in delimited data blocks, delimiter tags are stripped, and the system prompt tells the model not to follow instructions found in them.
 - The page reader blocks non-http(s) URLs, credentials in URLs, localhost, private and link-local addresses (including cloud metadata), re-checks every redirect, and caps the response size.
 - Chat input is validated (length, session id format) and rate limited per IP (`RATE_LIMIT_PER_MINUTE`, default 12). The limiter is in memory, so it applies per server instance.
-- **Saved plans are private per browser.** Each browser gets a random owner id in a signed, httpOnly, SameSite=Lax cookie (`ap_uid`). Plans, exports and the agent's conversation memory are scoped to it, and another owner's plan answers `404` exactly like a missing one. Cross-site POST/DELETE requests are rejected. The signing key is generated on first run and stored in `data/secret.key`; set `AUTH_SECRET` (16+ characters) to use your own, which you need when running several server instances.
+- **Saved plans are private per browser.** Each browser gets a random owner id in a signed, httpOnly, SameSite=Lax cookie (`ap_uid`). Plans, exports and the agent's conversation memory are scoped to it, and another owner's plan answers `404` exactly like a missing one. Cross-site POST/DELETE requests are rejected. The signing key is generated on first run and stored in `data/secret.key`; set `AUTH_SECRET` (16+ characters) to use your own. It is required when running several server instances, and always required with `DATABASE_URL`.
 - **Access password (recommended for any shared or public deployment).** Set `ACCESS_PASSWORD` and the whole app, pages and API, requires signing in. Unset, there is no gate, which suits local development. Sign-in sets a signed httpOnly cookie valid for 7 days; changing the password signs everyone out. Failed attempts are slowed and throttled (8 per minute per client and 60 per 15 minutes overall), and the `next` redirect only accepts same-site paths. The gate is enforced twice: by `proxy.ts` before routing and again inside every API handler, so it still holds if one layer is skipped. Use a long random password: it is one shared secret, not per-user accounts.
 - **Per-browser privacy is not login.** Without `ACCESS_PASSWORD`, anyone who can reach the server can still use it and spend your API keys, and clearing cookies orphans that browser's saved plans. This is a shared password, not user accounts: everyone who knows it has the same access to the app and the same API budget, though each browser still sees only its own plans.
 

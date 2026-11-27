@@ -768,7 +768,7 @@ export async function finalizeNode(state: State, cfg: Cfg) {
     if (!ownerId) throw new Error("This run has no owner, so the plan cannot be saved.");
     const plan = state.plan!;
     const charts = state.charts!;
-    savePlan(plan, charts, ownerId, sessionId);
+    await savePlan(plan, charts, ownerId, sessionId);
     emit(cfg, { type: "plan", plan, charts });
     const key = toSectionKey(state.section);
     const summary = key

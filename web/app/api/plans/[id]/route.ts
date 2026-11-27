@@ -14,7 +14,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/plans/[id]">) {
   const { id } = await ctx.params;
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
   const owner = resolveOwner(req);
-  const found = getPlan(id, owner.id);
+  const found = await getPlan(id, owner.id);
   return withOwnerCookie(found ? json(found) : json({ error: "Plan not found." }, 404), owner);
 }
 
@@ -25,5 +25,5 @@ export async function DELETE(req: Request, ctx: RouteContext<"/api/plans/[id]">)
   const { id } = await ctx.params;
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
   const owner = resolveOwner(req);
-  return withOwnerCookie(deletePlan(id, owner.id) ? json({ ok: true }) : json({ error: "Plan not found." }, 404), owner);
+  return withOwnerCookie((await deletePlan(id, owner.id)) ? json({ ok: true }) : json({ error: "Plan not found." }, 404), owner);
 }

@@ -26,6 +26,11 @@ function secret(): Buffer {
   const fromEnv = process.env.AUTH_SECRET?.trim();
   if (fromEnv && fromEnv.length >= 16) return (g.__authSecret = Buffer.from(fromEnv));
 
+  // Each instance would otherwise invent its own key file, and a cookie signed by one would be rejected by the others.
+  if (process.env.DATABASE_URL?.trim()) {
+    throw new Error("AUTH_SECRET (16+ random characters) is required when DATABASE_URL is set, so every instance signs cookies with the same key.");
+  }
+
   const file = path.join(DATA_DIR, "secret.key");
   fs.mkdirSync(DATA_DIR, { recursive: true });
   try {

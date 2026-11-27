@@ -13,7 +13,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { END, START, StateGraph } from "@langchain/langgraph";
+import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
+import { env } from "@/lib/env";
+import { pgPool, withSetupLock } from "@/lib/pg";
 import { DATA_DIR } from "@/lib/paths";
 import { AgentState } from "./state";
 import {
@@ -37,9 +40,20 @@ import {
   visualizeNode,
 } from "./nodes";
 
-function build() {
+/** Conversation memory: Postgres when DATABASE_URL is set (shared by every instance), otherwise a local SQLite file. */
+async function makeCheckpointer(): Promise<PostgresSaver | SqliteSaver> {
+  if (env.databaseUrl) {
+    const pool = pgPool();
+    const saver = new PostgresSaver(pool);
+    await withSetupLock(pool, () => saver.setup());
+    return saver;
+  }
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const checkpointer = SqliteSaver.fromConnString(path.join(DATA_DIR, "checkpoints.db"));
+  return SqliteSaver.fromConnString(path.join(DATA_DIR, "checkpoints.db"));
+}
+
+async function build() {
+  const checkpointer = await makeCheckpointer();
 
   return new StateGraph(AgentState)
     .addNode("route", routeNode)
@@ -79,10 +93,16 @@ function build() {
     .compile({ checkpointer });
 }
 
-type Graph = ReturnType<typeof build>;
-const g = globalThis as unknown as { __agentGraph?: Graph };
+type Graph = Awaited<ReturnType<typeof build>>;
+const g = globalThis as unknown as { __agentGraph?: Promise<Graph> };
 
-/** One compiled graph per server process (survives Next.js hot reloads). */
-export function getGraph(): Graph {
-  return (g.__agentGraph ??= build());
+/** One compiled graph per server process (survives Next.js hot reloads). A failed start is retried on the next call. */
+export function getGraph(): Promise<Graph> {
+  if (!g.__agentGraph) {
+    g.__agentGraph = build().catch((err) => {
+      g.__agentGraph = undefined;
+      throw err;
+    });
+  }
+  return g.__agentGraph;
 }

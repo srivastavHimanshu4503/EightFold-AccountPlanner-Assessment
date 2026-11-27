@@ -51,6 +51,10 @@ export const env = {
     const order = given.length ? given : (["exa", "brave", "serpapi"] as SearchProviderId[]);
     return [...new Set([...order.filter((id) => id !== "duckduckgo"), "duckduckgo" as const])];
   },
+  /** When set, plans and conversation memory live in this Postgres database instead of local SQLite files. */
+  get databaseUrl() {
+    return clean(process.env.DATABASE_URL);
+  },
   get rateLimitPerMinute() {
     const n = Number(process.env.RATE_LIMIT_PER_MINUTE);
     return Number.isFinite(n) && n > 0 ? n : 12;

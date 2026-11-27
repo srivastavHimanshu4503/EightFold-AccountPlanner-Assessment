@@ -55,7 +55,7 @@ export async function POST(req: Request) {
       }, 15_000);
 
       try {
-        const graphStream = await getGraph().stream(
+        const graphStream = await (await getGraph()).stream(
           { ...RESET_INPUT, userInput: message },
           {
             // The thread id is namespaced by owner, so another visitor who guesses this session id

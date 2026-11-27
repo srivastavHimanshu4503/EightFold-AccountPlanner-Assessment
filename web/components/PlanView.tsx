@@ -117,7 +117,7 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
   );
 }
 
-export function PlanView({ plan, busy, onRefresh }: { plan: AccountPlan; busy: boolean; onRefresh: (title: string) => void }) {
+export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: AccountPlan; busy: boolean; onRefresh: (title: string) => void; readOnly?: boolean }) {
   return (
     <div className="space-y-4">
       {(plan.warnings ?? []).length > 0 && (
@@ -150,7 +150,7 @@ export function PlanView({ plan, busy, onRefresh }: { plan: AccountPlan; busy: b
                       {conf.level}
                     </Badge>
                   )}
-                  {REFRESHABLE.includes(k) && (
+                  {!readOnly && REFRESHABLE.includes(k) && (
                     <Button
                       variant="ghost"
                       size="icon"
@@ -174,6 +174,7 @@ export function PlanView({ plan, busy, onRefresh }: { plan: AccountPlan; busy: b
         })}
       </div>
 
+      {!readOnly && (
       <Card className="p-4">
         <h3 className="mb-3 text-sm font-semibold">All sources</h3>
         <ol className="grid gap-x-6 gap-y-1.5 text-sm" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))" }}>
@@ -189,6 +190,7 @@ export function PlanView({ plan, busy, onRefresh }: { plan: AccountPlan; busy: b
           ))}
         </ol>
       </Card>
+      )}
     </div>
   );
 }

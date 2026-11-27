@@ -12,15 +12,26 @@ const llm = vi.hoisted(() => ({
   json: [] as ((opts: { system: string; user: string; schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }) => unknown)[],
   calls: [] as { role: string; system: string; user: string }[],
   stream: [] as (() => { text: string; tool_calls?: { name: string; args: Record<string, unknown>; id: string }[] })[],
+  dropAfter: null as number | null,
 }));
 
 vi.mock("@/lib/llm/providers", () => ({
-  callJson: vi.fn(async (opts: { role: string; system: string; user: string; schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown; error?: { message: string } } } }) => {
+  callJson: vi.fn(async (opts: { role: string; system: string; user: string; schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown; error?: { message: string } } }; onField?: (k: string, v: unknown) => void; onReset?: () => void }) => {
     llm.calls.push({ role: opts.role, system: opts.system, user: opts.user });
     const next = llm.json.shift();
     if (!next) throw new Error("callJson: no scripted reply left");
     const raw = next(opts as never);
     if (raw instanceof Error) throw raw;
+    // A real model streams its reply field by field; do the same so the live-plan path is exercised.
+    if (opts.onField && raw && typeof raw === "object") {
+      if (llm.dropAfter !== null) {
+        const keys = Object.keys(raw as object).slice(0, llm.dropAfter);
+        for (const k of keys) opts.onField(k, (raw as Record<string, unknown>)[k]);
+        if (keys.length) opts.onReset?.(); // this provider "died" after showing some fields
+        llm.dropAfter = null;
+      }
+      for (const [k, v] of Object.entries(raw as object)) opts.onField(k, v);
+    }
     const parsed = opts.schema.safeParse(raw);
     if (!parsed.success) throw new Error(`scripted reply failed the real schema: ${parsed.error?.message}`);
     return { data: parsed.data, meta: { provider: "groq", model: opts.role === "deep" ? "deep-model" : "fast-model", ms: 1 } };
@@ -107,6 +118,7 @@ async function run(text: string, opts: { thread?: string; owner?: string } = {})
     reply: events.find((e): e is Extract<AgentEvent, { type: "reply" }> => e.type === "reply")?.text,
     comparison: events.find((e): e is Extract<AgentEvent, { type: "comparison" }> => e.type === "comparison")?.comparison,
     tokens: events.filter((e): e is Extract<AgentEvent, { type: "token" }> => e.type === "token").map((e) => e.text).join(""),
+    partials: events.filter((e): e is Extract<AgentEvent, { type: "partial" }> => e.type === "partial"),
   };
 }
 
@@ -115,6 +127,7 @@ beforeEach(() => {
   llm.json.length = 0;
   llm.stream.length = 0;
   llm.calls.length = 0;
+  llm.dropAfter = null;
   web.queries.length = 0;
   web.hits = [
     { title: "Acme overview", url: "https://acme.example/about", snippet: "Acme is a payments company." },
@@ -325,6 +338,93 @@ describe("inline citations", () => {
     expect(after.citations?.competitors).toEqual([3, 4]);
     // untouched sections still cite the original ids
     expect(after.citations?.company_overview).toEqual(first.plan!.plan.citations?.company_overview);
+  });
+});
+
+describe("live plan streaming", () => {
+  const order = (events: AgentEvent[]) => events.map((e) => (e.type === "node" ? `${e.node}:${e.status}` : e.type));
+
+  it("sends each finished section before the plan is complete, in the order the model wrote them", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme");
+    const keys = r.partials.flatMap((p) => Object.keys(p.fields));
+    expect(keys.slice(0, 4)).toEqual(["company_overview", "financial_snapshot", "market_revenue", "competitors"]);
+    expect(new Set(keys).size).toBe(keys.length); // each section once
+    expect(keys).not.toContain("company_scores"); // internal fields are never shown
+    expect(keys).not.toContain("citations");
+    // every partial arrives after synthesize started and before the final plan
+    const seq = order(r.events);
+    const firstPartial = seq.indexOf("partial");
+    expect(firstPartial).toBeGreaterThan(seq.indexOf("synthesize:start"));
+    expect(seq.lastIndexOf("partial")).toBeLessThan(seq.indexOf("plan"));
+    expect(seq.indexOf("plan")).toBeGreaterThan(seq.indexOf("synthesize:end"));
+  });
+
+  it("carries the company, goal and numbered sources, so citations can be linked while the plan is still being written", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "Sell fraud detection" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme");
+    expect(r.partials[0]).toMatchObject({ company: "Acme", goal: "Sell fraud detection" });
+    expect(r.partials[0].sources.map((s) => s.id)).toEqual([1, 2, 3]);
+    expect(r.partials[0].sources[2].url).toBe("https://sec.gov/acme-10k");
+  });
+
+  it("cleans each field exactly like the final plan: coerced shapes, normalised citations, hidden internals", async () => {
+    llm.json.push(
+      route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }),
+      queries,
+      () => fullPlan({ company_overview: "Acme builds payments software in Austin, Texas (source 1) and serves banks【2】, claims [9].", pain_points: "just one pain point (sources 1, 3)" }),
+      critique(),
+    );
+    const r = await run("Research Acme");
+    const field = (k: string) => r.partials.map((p) => (p.fields as Record<string, unknown>)[k]).find((v) => v !== undefined);
+    expect(field("company_overview")).toBe("Acme builds payments software in Austin, Texas [1] and serves banks[2], claims.");
+    expect(field("pain_points")).toEqual(["just one pain point [1][3]"]);
+    expect(field("competitors")).toHaveLength(3); // the bare-string competitor was coerced
+    expect(Object.keys(field("confidence") as object)).not.toContain("company_scores"); // stray key removed
+    // and the final plan agrees with what was shown live
+    expect(r.plan!.plan.company_overview).toBe(field("company_overview"));
+  });
+
+  it("shows the verified financial line for a listed company, not only the model's prose", async () => {
+    fin.data = { isPublic: true, ticker: "ACME", name: "Acme Corp", currency: "USD", marketCap: 5e11, revenueTTM: 3.4e11, history: [], annual: [] };
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme");
+    const live = r.partials.map((p) => p.fields.financial_snapshot).find(Boolean) as string;
+    expect(live).toContain("Revenue (TTM): $340.00B");
+    expect(live).toContain("Market cap: $500.00B");
+    expect(live.split("\n")[0]).toBe(r.plan!.plan.financial_snapshot!.split("\n")[0]);
+  });
+
+  it("tells the browser to discard what it showed when the model provider fails mid-way", async () => {
+    llm.dropAfter = 2;
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme");
+    const seq = order(r.events);
+    const reset = seq.indexOf("partial_reset");
+    expect(reset).toBeGreaterThan(seq.indexOf("partial")); // something was shown first
+    expect(seq.slice(reset + 1)).toContain("partial"); // and the second attempt then streamed in again
+    expect(r.plan).toBeDefined();
+  });
+
+  it("does not stream a section update or a refine pass over a plan that is already on screen", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    await run("Research Acme", { thread: "no-stream-on-update" });
+    llm.json.push(route({ intent: "SECTION_UPDATE", section: "competitors" }), () => fullPlan(), critique());
+    const update = await run("Update the competitors section", { thread: "no-stream-on-update" });
+    expect(update.partials).toEqual([]);
+    expect(update.plan).toBeDefined();
+
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Beta", goal: "g" }), queries, () => fullPlan({ pain_points: ["Various"] }), critique([{ section: "pain_points", issue: "Vague." }]), () => ({ pain_points: ["Chargebacks rose 22% in 2025 [1]", "Review queues add 3 days", "New PSD3 rules raise cost"] }));
+    const refined = await run("Research Beta", { thread: "no-stream-on-refine" });
+    const painLive = refined.partials.filter((p) => "pain_points" in p.fields);
+    expect(painLive).toHaveLength(1); // the original draft only; the refine pass did not re-send it
+  });
+
+  it("never saves a partial: nothing is stored until the finished plan is validated", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan({ action_plan: [] }), () => new Error("model unavailable"));
+    const r = await run("Research Acme").catch((e: Error) => e);
+    expect(r).toBeInstanceOf(Error);
+    expect(listPlans(OWNER).some((p) => p.threadId === `thread-${thread}`)).toBe(false);
   });
 });
 

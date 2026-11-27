@@ -32,6 +32,11 @@ function loadSession(): { sessionId: string; messages: ChatMessage[]; planId?: s
 const subscribe = () => () => undefined;
 const useMounted = () => useSyncExternalStore(subscribe, () => true, () => false);
 
+/** A placeholder plan the live fields are poured into. It has no real id, so it can never be exported or saved. */
+function blankDraft(company: string, goal: string): AccountPlan {
+  return { id: "", version: 0, company, goal, ticker: null, isPublic: false, sources: [], updatedAt: "", models: {} };
+}
+
 const STARTERS = [
   { icon: Search, title: "Research a company", text: "Research Microsoft. I'm selling an AI-powered cybersecurity platform to their enterprise customers" },
   { icon: GitCompare, title: "Compare two accounts", text: "Compare Adobe vs Salesforce" },
@@ -51,6 +56,10 @@ function Inner() {
   const [messages, setMessages] = useState<ChatMessage[]>(init.messages);
   const [plan, setPlan] = useState<AccountPlan | null>(null);
   const [charts, setCharts] = useState<ChartBundle | null>(null);
+  /** The plan as it is being written. Cleared whenever the run ends or the finished plan arrives. */
+  const [draft, setDraft] = useState<AccountPlan | null>(null);
+  /** "writing" while the model is still producing sections; "reviewing" once it has finished and the checks run. */
+  const [draftStage, setDraftStage] = useState<"writing" | "reviewing">("writing");
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [tab, setTab] = useState<Tab>("plan");
   const [mobileView, setMobileView] = useState<"chat" | "results">("chat");
@@ -121,6 +130,8 @@ function Inner() {
       setMessages((m) => [...m, { id: uid, role: "user", text, voice }, { id: aid, role: "assistant", text: "", streaming: true, run }]);
       setRunning(true);
       setMobileView("chat");
+      setDraft(null);
+      setDraftStage("writing");
       const ac = new AbortController();
       abort.current = ac;
 
@@ -132,6 +143,7 @@ function Inner() {
         for await (const ev of streamChat(sessionId, text, ac.signal)) {
           switch (ev.type) {
             case "node":
+              if (ev.node === "synthesize" && ev.status === "end") setDraftStage("reviewing");
               patch((a) => {
                 const r = a.run!;
                 if (ev.status === "start") return { ...a, run: { ...r, nodes: [...r.nodes, { key: key++, id: ev.node, status: "running" }] } };
@@ -150,7 +162,21 @@ function Inner() {
             case "reply":
               patch((a) => ({ ...a, text: ev.text }));
               break;
+            case "partial":
+              setDraft((d) => ({
+                ...(d ?? blankDraft(ev.company, ev.goal)),
+                ...ev.fields,
+                sources: ev.sources,
+                confidence: { ...(d?.confidence ?? {}), ...(ev.fields.confidence ?? {}) },
+              }));
+              setTab("plan");
+              break;
+            case "partial_reset":
+              setDraft(null);
+              setDraftStage("writing");
+              break;
             case "plan": {
+              setDraft(null);
               setPlan(ev.plan);
               setCharts(ev.charts);
               setTab("plan");
@@ -180,6 +206,7 @@ function Inner() {
         const aborted = err instanceof DOMException && err.name === "AbortError";
         patch((a) => ({ ...a, text: aborted ? a.text || "Stopped." : "The connection was lost. Please try again.", error: !aborted }));
       } finally {
+        setDraft(null); // a half-written plan must never outlive its run (error, stop, or lost connection)
         patch((a) => ({ ...a, streaming: false, run: a.run && { ...a.run, endedAt: Date.now() } }));
         setRunning(false);
         abort.current = null;
@@ -317,7 +344,7 @@ function Inner() {
 
         {/* Results */}
         <section aria-label="Results" className={cn("min-h-0 min-w-0 bg-background", mobileView === "results" ? "block" : "hidden lg:block")}>
-          <ResultsPanel plan={plan} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} />
+          <ResultsPanel plan={plan} draft={draft} draftStage={draftStage} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} />
         </section>
       </div>
     </div>

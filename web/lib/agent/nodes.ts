@@ -378,7 +378,7 @@ const nonEmpty = (v: unknown) => (Array.isArray(v) ? v.length > 0 : typeof v ===
 
 async function runSynthesis(
   state: State,
-  opts: { only?: SectionKey[]; feedback?: string },
+  opts: { only?: SectionKey[]; feedback?: string; onField?: (key: string, value: unknown) => void; onReset?: () => void },
 ): Promise<{ data: PlanDraft; meta: LLMMeta }> {
   const only = opts.only?.length ? opts.only : null;
   const fin = state.fin;
@@ -398,6 +398,8 @@ async function runSynthesis(
   return callJson({
     role: "deep",
     schema,
+    onField: opts.onField,
+    onReset: opts.onReset,
     maxTokens: only ? 3000 : 5500,
     temperature: 0.2,
     system: `You are a senior enterprise sales analyst building an account plan. Today is ${today()}. ${DATA_RULE}
@@ -458,6 +460,40 @@ export function mismatchedCompany(requested: string, overview: string): string |
   const extra = named.filter((w) => !asked.includes(w));
   // Same name, or a pure abbreviation/pronoun lead ("It", "The firm"), is fine. A different name with extra words is not.
   return covers && extra.length === 0 ? null : covers && extra.length > 0 ? lead[1].trim() : named.some((w) => asked.includes(w)) ? lead[1].trim() : null;
+}
+
+/**
+ * Live view of a plan being written. Each field the model finishes is validated with the same schema as the final
+ * plan, has its citations normalised, and is sent to the browser right away. Nothing here is saved: the finished
+ * plan replaces it. A field that does not validate is skipped, because the final parse may still repair it.
+ */
+export function makePartialEmitter(state: State, send: (ev: AgentEvent) => void) {
+  const hits = state.hits ?? [];
+  const sources = hits.map((h, i) => toSource(h, i + 1, state.company));
+  const shown = new Set<string>(SECTION_KEYS);
+  shown.add("confidence");
+  const cite = (text: string) => normalizeCitations(text, (n) => (n >= 1 && n <= hits.length ? n : null));
+  const citeValue = (v: unknown): unknown =>
+    typeof v === "string" ? cite(v) : Array.isArray(v) ? v.map(citeValue) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, citeValue(x)])) : v;
+  const verified = verifiedSummary(state);
+
+  return {
+    onField(key: string, value: unknown) {
+      if (!shown.has(key)) return;
+      const parsed = PlanDraftSchema.safeParse({ [key]: value });
+      if (!parsed.success) return;
+      let cleaned = citeValue((parsed.data as Record<string, unknown>)[key]);
+      if (!nonEmpty(cleaned)) return;
+      if (key === "financial_snapshot" && verified && typeof cleaned === "string") cleaned = `${verified}\n${cleaned}`;
+      if (key === "confidence") {
+        cleaned = Object.fromEntries(Object.entries(cleaned as Record<string, unknown>).filter(([k]) => (SECTION_KEYS as readonly string[]).includes(k)));
+      }
+      send({ type: "partial", company: state.company, goal: state.goal, sources, fields: { [key]: cleaned } as Partial<PlanDraft> });
+    },
+    onReset() {
+      send({ type: "partial_reset" });
+    },
+  };
 }
 
 /** Only hostnames are echoed back (parsed from URLs), never page text, so nothing untrusted reaches the UI. */
@@ -588,7 +624,10 @@ export async function synthesizeNode(state: State, cfg: Cfg) {
     if (!(state.hits?.length)) c.log("No web sources were found. The plan will rely on model knowledge and be marked low confidence.");
     let result: Awaited<ReturnType<typeof runSynthesis>>;
     try {
-      result = await runSynthesis(state, { only: only ?? undefined });
+      // Only the first full plan streams. A section update or refine pass replaces text already on screen,
+      // and fields flickering in over the current plan would be more confusing than helpful.
+      const live = only ? null : makePartialEmitter(state, (ev) => emit(cfg, ev));
+      result = await runSynthesis(state, { only: only ?? undefined, onField: live?.onField, onReset: live?.onReset });
     } catch (err) {
       // The model answered but had nothing real to put in the required sections. That is a research
       // outcome (unknown, fictional or ambiguous company), not a provider outage, so say so plainly.

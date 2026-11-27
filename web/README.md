@@ -101,6 +101,18 @@ tests/               Vitest suite (agent graph, providers, security, storage, ex
 data/                SQLite files and secret.key, created at runtime (gitignored)
 ```
 
+## Live plan streaming
+
+While the model writes a new plan, each section appears in the results panel as soon as it is finished, instead of everything appearing at the end. The model's JSON reply is read incrementally (`lib/llm/partial-json.ts`); a section is shown only once its value is complete and can no longer change. Each section is cleaned exactly like the final plan (same schema, same citation normalisation, and the verified market-data line for listed companies) before it is sent.
+
+- The draft is display-only. Nothing is saved, and export, refresh and save controls stay off, until the finished plan has been validated and stored.
+- If the model provider fails partway, the browser is told to discard the draft and the next provider starts from scratch (`partial_reset`).
+- Stopping a run, an error, or a lost connection always clears the draft.
+- Only the first full plan streams. Updating one section replaces text already on screen, so it is applied in one step.
+- Streaming is a display feature; the final plan is validated as a whole, so a streamed section can still change if the final check repairs it.
+
+On a typical run the first section appears about a second into the model's answer, several seconds before it finishes.
+
 ## Exports
 
 | Format | For | Notes |

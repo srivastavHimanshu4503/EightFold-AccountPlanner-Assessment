@@ -6,7 +6,7 @@ import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
 import { ChartsView } from "./Charts";
 import { CompareView } from "./CompareView";
 import { PlanView } from "./PlanView";
-import { Badge, Button, cn } from "./ui";
+import { Badge, Button, Spinner, cn } from "./ui";
 import { PROVIDER_LABEL } from "./types";
 
 export type Tab = "plan" | "charts" | "compare";
@@ -42,6 +42,8 @@ function Empty() {
 
 export function ResultsPanel({
   plan,
+  draft,
+  draftStage = "writing",
   charts,
   comparison,
   tab,
@@ -50,6 +52,8 @@ export function ResultsPanel({
   onRefresh,
 }: {
   plan: AccountPlan | null;
+  draft: AccountPlan | null;
+  draftStage?: "writing" | "reviewing";
   charts: ChartBundle | null;
   comparison: Comparison | null;
   tab: Tab;
@@ -59,6 +63,27 @@ export function ResultsPanel({
 }) {
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  // A plan being written live is shown on its own until the finished plan arrives: no tabs, exports or refresh buttons,
+  // because none of those can work on something that is not saved yet.
+  if (draft && !plan) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <header className="border-b bg-card/60 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <h2 className="truncate text-lg font-semibold">{draft.company}</h2>
+            <Badge tone="primary">
+              <Spinner className="size-3" /> {draftStage === "writing" ? "Writing the plan" : "Reviewing and building charts"}
+            </Badge>
+          </div>
+          <p className="truncate text-sm text-muted-foreground">Goal: {draft.goal}</p>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto p-5" aria-busy="true">
+          <PlanView plan={draft} busy readOnly onRefresh={onRefresh} />
+        </div>
+      </div>
+    );
+  }
 
   if (!plan && !comparison) return <Empty />;
 

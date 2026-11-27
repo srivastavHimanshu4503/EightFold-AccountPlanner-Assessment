@@ -23,6 +23,7 @@ import { concat } from "@langchain/core/utils/stream";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { z } from "zod";
 import { env, type ModelRole, type ProviderId } from "@/lib/env";
+import { completedFields } from "./partial-json";
 
 export interface LLMMeta {
   provider: ProviderId;
@@ -196,6 +197,41 @@ export interface JsonCall<T> {
   maxTokens?: number;
   temperature?: number;
   timeoutMs?: number;
+  /**
+   * Streaming mode. When set, the first attempt on each provider streams the reply and calls this once for every
+   * top-level field as soon as its value is complete (each key at most once per provider attempt).
+   * The returned result is still the fully validated object, exactly as without streaming.
+   */
+  onField?: (key: string, value: unknown) => void;
+  /** Called when a provider fails after fields were already reported, so the caller can discard them. */
+  onReset?: () => void;
+}
+
+/** Reads a streamed reply to the end, reporting each newly completed field. Throws like invoke() would. */
+async function streamReply(model: BaseChatModel, messages: BaseMessage[], timeout: number, onField: (k: string, v: unknown) => void): Promise<{ text: string }> {
+  const signal = AbortSignal.timeout(timeout);
+  let text = "";
+  const seen = new Set<string>();
+  let scannedAt = 0;
+  for await (const chunk of await model.stream(messages, { signal })) {
+    text += contentToText(chunk.content);
+    // Re-scanning a long reply on every tiny chunk would be wasteful; every ~200 new characters is plenty smooth.
+    if (text.length - scannedAt < 200) continue;
+    scannedAt = text.length;
+    for (const [k, v] of Object.entries(completedFields(text))) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        onField(k, v);
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(completedFields(text))) {
+    if (!seen.has(k)) {
+      seen.add(k);
+      onField(k, v);
+    }
+  }
+  return { text };
 }
 
 export async function callJson<T>(opts: JsonCall<T>): Promise<{ data: T; meta: LLMMeta }> {
@@ -206,14 +242,22 @@ export async function callJson<T>(opts: JsonCall<T>): Promise<{ data: T; meta: L
     const started = Date.now();
     let userMsg = opts.user;
     let rateLimitWaits = 0;
+    let shown = 0; // fields already reported to the caller from this provider (counted as they stream)
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const model = build(id, { temperature: opts.temperature, maxTokens: opts.maxTokens, json: id === "gemini" });
-        const res = await model.invoke(
-          [new SystemMessage(opts.system), new HumanMessage(userMsg)],
-          { signal: AbortSignal.timeout(timeout) },
-        );
-        const raw = contentToText(res.content);
+        const messages = [new SystemMessage(opts.system), new HumanMessage(userMsg)];
+        let raw: string;
+        if (opts.onField && attempt === 0 && !shown) {
+          raw = (
+            await streamReply(model, messages, timeout, (k, v) => {
+              shown++;
+              opts.onField!(k, v);
+            })
+          ).text;
+        } else {
+          raw = contentToText((await model.invoke(messages, { signal: AbortSignal.timeout(timeout) })).content);
+        }
         const json = extractJson(raw);
         let parsed = opts.schema.safeParse(json);
         if (!parsed.success) {
@@ -250,6 +294,8 @@ export async function callJson<T>(opts: JsonCall<T>): Promise<{ data: T; meta: L
         break; // network/auth/timeouts: go straight to the next provider
       }
     }
+    // This provider is done for. Anything it showed the user would now be replaced by the next one.
+    if (shown) opts.onReset?.();
   }
   throw new Error(`All LLM providers failed. ${failures.join(" | ")}`);
 }

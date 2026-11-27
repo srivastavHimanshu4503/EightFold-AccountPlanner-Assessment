@@ -174,6 +174,93 @@ describe("fallback and the circuit breaker", () => {
   });
 });
 
+describe("streaming a structured reply field by field", () => {
+  const plan = { company_overview: "Acme builds payment software for enterprises.", competitors: [{ name: "Rival" }], pain_points: ["One", "Two"], confidence: { company_overview: { level: "HIGH" } } };
+  const planSchema = z.object({ company_overview: z.string(), competitors: z.array(z.object({ name: z.string() })), pain_points: z.array(z.string()), confidence: z.record(z.string(), z.any()) });
+  /** Like a real server: answers a stream:true request with SSE and anything else with plain JSON. */
+  const either = (reply: string) => (r: Recorded) => (r.body.stream ? { sse: [...chunked(reply), chunk({}, "stop")] } : { json: completion(reply) });
+  /** Splits a reply into small SSE chunks (about 40 characters each) so fields complete at different times. */
+  const chunked = (text: string) => Array.from({ length: Math.ceil(text.length / 40) }, (_, i) => chunk({ ...(i === 0 ? { role: "assistant" } : {}), content: text.slice(i * 40, i * 40 + 40) }));
+
+  it("reports each field once, in order, before the reply has finished, and returns the same data", async () => {
+    const reply = "<think>planning</think>```json\n" + JSON.stringify(plan, null, 2) + "\n```";
+    const nv = await mock(() => ({ sse: [...chunked(reply), chunk({}, "stop")] }));
+    vi.stubEnv("NVIDIA_BASE_URL", nv.url);
+    const fields: string[] = [];
+    const seenAt: number[] = [];
+    let chunksSeen = 0;
+    const result = await callJson({ role: "deep", schema: planSchema, system: "s", user: "u", onField: (k) => { fields.push(k); seenAt.push(chunksSeen++); } });
+    expect(fields).toEqual(["company_overview", "competitors", "pain_points", "confidence"]);
+    expect(result.data).toEqual(plan);
+    expect(result.meta.provider).toBe("nvidia");
+    expect(nv.seen[0].body.stream).toBe(true);
+    expect(nv.seen).toHaveLength(1); // one streamed request, no second call
+  });
+
+  it("gives the same result with and without streaming", async () => {
+    const reply = JSON.stringify(plan);
+    const a = await mock(() => ({ json: completion(reply) }));
+    const b = await mock(() => ({ sse: [...chunked(reply), chunk({}, "stop")] }));
+    vi.stubEnv("NVIDIA_BASE_URL", a.url);
+    const plain = await callJson({ role: "deep", schema: planSchema, system: "s", user: "u" });
+    vi.stubEnv("NVIDIA_BASE_URL", b.url);
+    const streamed = await callJson({ role: "deep", schema: planSchema, system: "s", user: "u", onField: () => undefined });
+    expect(streamed.data).toEqual(plain.data);
+    expect(a.seen[0].body.stream).toBeFalsy();
+  });
+
+  it("falls back and tells the caller to discard what it showed when a provider drops mid-stream", async () => {
+    // NVIDIA sends the first field then the connection dies.
+    const dying = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      // Enough text (>200 chars, which is how often the reader re-scans) that "company_overview" is complete and reported,
+      // then a second field that is cut off mid-way when the connection dies.
+      const finished = `{"company_overview": "${"A fully written overview from the first provider. ".repeat(6)}", `;
+      res.write(`data: ${JSON.stringify(chunk({ role: "assistant", content: finished }))}\n\n`);
+      res.write(`data: ${JSON.stringify(chunk({ content: `"competitors": [{"name": "Half-wri` }))}\n\n`);      setTimeout(() => res.destroy(), 60);
+    });
+    servers.push(dying);
+    await new Promise<void>((r) => dying.listen(0, "127.0.0.1", r));
+    const gq = await mock(either(JSON.stringify(plan)));
+    vi.stubEnv("NVIDIA_BASE_URL", `http://127.0.0.1:${(dying.address() as AddressInfo).port}`);
+    vi.stubEnv("GROQ_BASE_URL", gq.url);
+
+    const events: string[] = [];
+    const result = await callJson({
+      role: "deep", schema: planSchema, system: "s", user: "u",
+      onField: (k) => events.push(`field:${k}`),
+      onReset: () => events.push("reset"),
+    });
+    expect(result.meta.provider).toBe("groq");
+    expect(result.data).toEqual(plan);
+    expect(events).toContain("field:company_overview");
+    expect(events.indexOf("reset"), `events were ${JSON.stringify(events)}`).toBeGreaterThan(events.indexOf("field:company_overview")); // reset comes after what it discards
+    expect(events.filter((e) => e === "reset")).toHaveLength(1);
+  });
+
+  it("does not signal a reset when a provider fails before showing anything", async () => {
+    const nv = await mock(() => ({ status: 503, json: { error: { message: "down" } } }));
+    const gq = await mock(either(JSON.stringify(plan)));
+    vi.stubEnv("NVIDIA_BASE_URL", nv.url);
+    vi.stubEnv("GROQ_BASE_URL", gq.url);
+    const events: string[] = [];
+    await callJson({ role: "deep", schema: planSchema, system: "s", user: "u", onField: (k) => events.push(k), onReset: () => events.push("reset") });
+    expect(events).not.toContain("reset");
+  });
+
+  it("repairs an invalid streamed reply without re-showing fields", async () => {
+    const bad = JSON.stringify({ ...plan, pain_points: "should be a list but we coerce nothing here", competitors: "nope" });
+    const nv = await mock((_r, n) => (n === 1 ? { sse: [...chunked(bad), chunk({}, "stop")] } : { json: completion(JSON.stringify(plan)) }));
+    vi.stubEnv("NVIDIA_BASE_URL", nv.url);
+    const fields: string[] = [];
+    const result = await callJson({ role: "deep", schema: planSchema, system: "s", user: "u", onField: (k) => fields.push(k) });
+    expect(result.data).toEqual(plan);
+    expect(nv.seen).toHaveLength(2);
+    expect(nv.seen[1].body.stream).toBeFalsy(); // the repair is a plain call
+    expect(fields.filter((k) => k === "company_overview")).toHaveLength(1); // not reported twice
+  });
+});
+
 describe("streaming with tools", () => {
   const search = tool(async ({ query }) => `results for ${query}`, {
     name: "web_search",

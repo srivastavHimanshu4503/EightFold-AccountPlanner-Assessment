@@ -288,6 +288,10 @@ export type AgentEvent =
   | { type: "log"; node: NodeId; text: string }
   | { type: "token"; text: string }
   | { type: "reply"; text: string }
+  /** A plan section that has just been written, sent while synthesis is still running. Not final: `plan` follows. */
+  | { type: "partial"; company: string; goal: string; sources: Source[]; fields: Partial<PlanDraft> }
+  /** The model provider failed mid-way and another is starting over: discard every partial field shown so far. */
+  | { type: "partial_reset" }
   | { type: "plan"; plan: AccountPlan; charts: ChartBundle }
   | { type: "comparison"; comparison: Comparison }
   | { type: "error"; message: string }

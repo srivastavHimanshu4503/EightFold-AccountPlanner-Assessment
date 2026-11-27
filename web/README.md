@@ -123,6 +123,7 @@ START → route ─┬─ NEW_COMPANY / SECTION_UPDATE → plan_queries ─┬�
 - **State and memory:** `lib/agent/state.ts`. Conversation memory and the current plan persist per session in a checkpointer, so follow-ups and section updates survive a server restart: a SQLite file (`data/checkpoints.db`) by default, Postgres when `DATABASE_URL` is set.
 - **Streaming:** nodes emit progress through `config.writer`; `/api/chat` forwards it as server-sent events, so the UI shows each step, its duration and which model ran it.
 - **Verified numbers:** for listed companies, revenue, market cap, growth, margins and price history come from Yahoo Finance, not from the model. For private companies the plan says so, caps financial confidence at MEDIUM, and omits price and revenue charts.
+- **Namesake listings are checked, not trusted.** Market data is looked up by company name, and unrelated companies share names (the software company Notion is private; "Notion VTec Berhad" is a Malaysian electronics maker). The closest listing name wins. If its name has extra words ("vtec", "berhad"), the data is kept only when the research confirms it: the sources use those words, the listing's website is one of the pages found, or one fast-model call judges that the listing's business matches what the sources describe. Anything unclear is treated as "not listed", because wrong figures shown as verified are worse than none. The run log says when market data was kept or ignored. The cost is that a real public company the sources describe too thinly can be shown as private, and a private company sharing its name with a tiny listing whose name has no extra words cannot be told apart.
 - **Self-review:** a rule-based plus LLM critic flags vague or unsupported sections, and one refine pass rewrites them.
 - **Charts** (`lib/charts/build.ts`, `components/Charts.tsx`): share price, revenue and net income, competitor radar (model estimates, labelled as such), market-cap comparison (real quotes), data confidence, source mix.
 
@@ -198,4 +199,4 @@ Every plan value comes from a model or a scraped web page, so CSV cells that sta
 - PDF export uses DejaVu, which has no CJK glyphs; those characters become `?`.
 - Voice input needs HTTPS or `http://localhost` (a browser rule) and a Groq key for Whisper.
 - Competitor radar scores are model estimates, not measured data. The UI says so.
-- Only USD-listed competitors appear in the market-cap chart.
+- Only USD-listed competitors appear in the market-cap chart. A competitor is matched to a listing only when the names are the same or differ by one word, so a name written very differently from its listing ("Meta" is fine, "Google" for Alphabet is not) can be missing from that chart.

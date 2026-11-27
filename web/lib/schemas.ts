@@ -155,6 +155,12 @@ export type Competitor = z.infer<typeof CompetitorSchema>;
 export type Executive = z.infer<typeof ExecutiveSchema>;
 export type Confidence = z.infer<typeof ConfidenceSchema>;
 
+/** A model's yes/no answer. Models write true, "true", "yes" or "Yes."; anything else counts as no. */
+export const SameCompanySchema = z.object({
+  same: z.preprocess((v) => (typeof v === "string" ? /^\s*(true|yes|y)\b/i.test(v) : v === true), z.boolean()),
+  reason: looseString.optional().default(""),
+});
+
 // ── Routing ─────────────────────────────────────────────────────────────────
 
 export const INTENTS = ["NEW_COMPANY", "SECTION_UPDATE", "FOLLOWUP", "COMPARE", "OTHER"] as const;
@@ -207,6 +213,15 @@ export interface FinancialData {
   isPublic: boolean;
   ticker?: string;
   name?: string;
+  /**
+   * Distinguishing words in the listing's name that the company name did not have ("vtec", "berhad" for a
+   * "Notion" search). Non-empty means the listing is not yet confirmed to be the same company.
+   */
+  matchExtras?: string[];
+  /** The listing's own website, used to confirm it against the sites the research found. */
+  website?: string;
+  /** What the listing's business does, from its profile. Lets a model judge whether it is the company being researched. */
+  description?: string;
   currency?: string;
   price?: number;
   marketCap?: number;

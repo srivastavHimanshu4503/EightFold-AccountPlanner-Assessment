@@ -193,6 +193,91 @@ describe("research a new company", () => {
     expect(r.plan!.charts.marketCaps?.rows.length).toBe(3);
   });
 
+  describe("a listing that only shares the company's name", () => {
+    const notionVtec = (): FinancialData => ({
+      isPublic: true, ticker: "0083.KL", name: "Notion Vtec Berhad", matchExtras: ["vtec", "berhad"], website: "https://www.notion.com.my",
+      currency: "MYR", marketCap: 2.8e8, revenueTTM: 4.5e8, revenueGrowth: -0.09, grossMargins: 0.078, employees: 900,
+      history: [{ date: "2026-01", close: 1.2 }], annual: [{ year: "2025", revenue: 4.5e8, netIncome: 1e7 }],
+    });
+
+    it("is not used as verified data when the research never mentions it", async () => {
+      fin.data = notionVtec(); // the sources (Acme pages) say nothing about Vtec or Berhad
+      llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+      const r = await run("Research Acme");
+      const plan = r.plan!.plan;
+
+      expect(r.failed).toEqual([]);
+      expect(plan.isPublic).toBe(false);
+      expect(plan.ticker).toBeNull();
+      expect(plan.financial_snapshot).not.toContain("MYR");
+      expect(plan.financial_snapshot).not.toContain("Revenue (TTM)");
+      expect(plan.confidence!.financial_snapshot?.level).not.toBe("HIGH");
+      expect(plan.warnings!.join(" ")).toMatch(/private/i);
+      expect(r.plan!.charts.priceHistory).toBeUndefined();
+      expect(r.plan!.charts.annual).toBeUndefined();
+      expect(r.events.some((e) => e.type === "log" && /Ignored market data for Notion Vtec Berhad/.test(e.text))).toBe(true);
+      // The model was not shown the other company's numbers either.
+      expect(llm.calls.some((c) => c.user.includes("Notion Vtec") || c.user.includes("MYR"))).toBe(false);
+    });
+
+    const ford = (): FinancialData => ({
+      isPublic: true, ticker: "F", name: "Ford Motor Company", matchExtras: ["motor"], website: "https://www.ford.com",
+      description: "Ford Motor Company designs, manufactures and sells cars, trucks and electric vehicles worldwide.",
+      currency: "USD", marketCap: 5e10, revenueTTM: 1.8e11, history: [], annual: [],
+    });
+    const sources = [{ title: "Ford F-150 review", url: "https://example.com/ford", snippet: "Ford builds trucks and electric vehicles in Dearborn." }];
+
+    it("asks the model when the words cannot confirm a listing, and keeps it when the businesses match", async () => {
+      fin.data = ford(); // the sources never use the word "motor"
+      web.hits = sources;
+      llm.json.push(route({ intent: "NEW_COMPANY", company: "Ford", goal: "g" }), queries, () => ({ same: true, reason: "Both make vehicles." }), () => fullPlan(), critique());
+      const r = await run("Research Ford");
+
+      expect(r.failed).toEqual([]);
+      expect(r.plan!.plan).toMatchObject({ isPublic: true, ticker: "F" });
+      const q = llm.calls.find((c) => c.system.includes("same company as the one being researched"))!;
+      expect(q.role).toBe("fast");
+      expect(q.user).toContain("Ford Motor Company");
+      expect(q.user).toContain("cars, trucks and electric vehicles"); // it was shown what the listing does
+      expect(q.user).toContain("Dearborn"); // and what the research found
+    });
+
+    it("rejects the listing when the model says the businesses differ, and when the model is unavailable or unsure", async () => {
+      for (const verdict of [() => ({ same: false, reason: "Different business." }), () => ({ same: "maybe" }), () => ({}), () => new Error("providers down")]) {
+        fin.data = ford();
+        web.hits = sources;
+        llm.json.length = 0;
+        llm.json.push(route({ intent: "NEW_COMPANY", company: "Ford", goal: "g" }), queries, verdict, () => fullPlan(), critique());
+        const r = await run("Research Ford");
+        expect(r.failed).toEqual([]);
+        expect(r.plan!.plan.isPublic).toBe(false);
+      }
+    });
+
+    it("does not ask the model when the words already confirm the listing, or when there is no description to compare", async () => {
+      fin.data = { ...ford(), matchExtras: [] };
+      web.hits = sources;
+      llm.json.push(route({ intent: "NEW_COMPANY", company: "Ford", goal: "g" }), queries, () => fullPlan(), critique());
+      await run("Research Ford");
+      expect(llm.calls.some((c) => c.system.includes("same company as the one being researched"))).toBe(false);
+
+      fin.data = { ...ford(), description: undefined };
+      llm.calls.length = 0;
+      llm.json.push(route({ intent: "NEW_COMPANY", company: "Ford", goal: "g" }), queries, () => fullPlan(), critique());
+      const r = await run("Research Ford");
+      expect(llm.calls.some((c) => c.system.includes("same company as the one being researched"))).toBe(false);
+      expect(r.plan!.plan.isPublic).toBe(false); // nothing to judge it by, so it is not trusted
+    });
+    it("is used when the research does mention it", async () => {
+      fin.data = notionVtec();
+      web.hits = [{ title: "Notion Vtec Berhad annual report", url: "https://www.bursamalaysia.com/notion", snippet: "Notion VTEC Berhad is listed on Bursa Malaysia." }];
+      llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+      const r = await run("Research Acme");
+
+      expect(r.plan!.plan).toMatchObject({ isPublic: true, ticker: "0083.KL" });
+      expect(r.plan!.plan.financial_snapshot).toContain("Revenue (TTM)");
+    });
+  });
   it("rewrites sections the critic flags, exactly once", async () => {
     llm.json.push(
       route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }),
@@ -551,6 +636,17 @@ describe("compare and small talk", () => {
     expect(c.sources.length).toBeGreaterThan(0);
   });
 
+  it("does not compare a company using a namesake's market data", async () => {
+    fin.data = { isPublic: true, ticker: "0083.KL", name: "Notion Vtec Berhad", matchExtras: ["vtec", "berhad"], currency: "MYR", marketCap: 2.8e8, revenueTTM: 4.5e8, history: [], annual: [] };
+    llm.json.push(route({ intent: "COMPARE", company: "Notion", compare_with: "Coda" }), () => ({
+      summary: "Both are workspace tools.", recommendation: "Target Notion.",
+      dimensions: [{ name: "Scale", a: "Larger", b: "Smaller", winner: "A" }],
+    }));
+    const r = await run("Compare Notion vs Coda");
+    expect(r.failed).toEqual([]);
+    expect(r.comparison!.metrics).toEqual([]); // no market numbers at all, rather than another company's
+    expect(llm.calls.some((c) => c.user.includes("Vtec") || c.user.includes("MYR"))).toBe(false);
+  });
   it("answers capability questions without researching", async () => {
     llm.json.push(route({ intent: "OTHER" }));
     const r = await run("hi, what can you do?");

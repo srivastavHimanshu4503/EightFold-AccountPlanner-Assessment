@@ -7,6 +7,7 @@ import {
   CritiqueSchema,
   PlanDraftSchema,
   RouteSchema,
+  SameCompanySchema,
   SECTION_KEYS,
   SECTION_TITLES,
   type AccountPlan,
@@ -23,6 +24,8 @@ import { callJson, callText, streamWithTools, type LLMMeta } from "@/lib/llm/pro
 import { webSearch, toSource, type SearchHit } from "@/lib/tools/search";
 import { readPage, type PageDoc } from "@/lib/tools/scrape";
 import { financialFacts, formatMoney, getFinancials } from "@/lib/tools/finance";
+import { corroborateFinancials, evidenceFrom } from "@/lib/tools/listing";
+import type { FinancialData } from "@/lib/schemas";
 import { buildCharts } from "@/lib/charts/build";
 import { getPlan, savePlan } from "@/lib/db";
 import { extractIds, normalizeCitations } from "./citations";
@@ -655,6 +658,11 @@ export async function synthesizeNode(state: State, cfg: Cfg) {
   return step(cfg, "synthesize", async (c) => {
     const key = toSectionKey(state.section);
     const only = key ? [key] : null;
+    // Market data was looked up by name, in parallel with the search. Now that the research is in, check the listing
+    // really is this company; otherwise a namesake's revenue would be shown as verified.
+    const fin = await checkListing(state.company, state.fin, state.hits ?? [], state.pages ?? [], c.log);
+    state = { ...state, fin };
+
     const refresh = refreshTarget(cfg);
     // Never replace a researched plan with one written from model memory alone.
     if (refresh && !(state.hits?.length)) {
@@ -698,8 +706,57 @@ export async function synthesizeNode(state: State, cfg: Cfg) {
       for (const k of Object.keys(plan.confidence ?? {})) plan.confidence![k] = { level: "LOW", rationale: "No web evidence was retrieved." };
     }
     c.detail(`${Object.keys(data).filter((k) => nonEmpty((data as Record<string, unknown>)[k])).length} fields`);
-    return { plan, draft: data, models: plan.models };
+    return { plan, draft: data, models: plan.models, fin };
   });
+}
+
+/**
+ * Decides whether market data found by name belongs to the company being researched. Word checks come first
+ * (cheap, no model); when they cannot confirm a listing whose name has extra words, one fast-model call compares
+ * the listing's business with what the research found. Anything unclear counts as "not the same company", because
+ * wrong figures shown as verified are worse than none.
+ */
+export async function checkListing(
+  company: string,
+  fin: FinancialData | null | undefined,
+  hits: SearchHit[],
+  pages: PageDoc[],
+  log: (s: string) => void,
+): Promise<FinancialData | null> {
+  const checked = corroborateFinancials(fin, evidenceFrom([...hits, ...pages]));
+  const rejected = checked.rejected;
+  if (!rejected || !fin) return checked.fin;
+
+  let same = false;
+  if (fin.description) {
+    try {
+      const excerpt = hits.slice(0, 8).map((h) => `- ${sanitize(h.title, 120)}: ${sanitize(h.snippet, 220)}`).join("\n");
+      const { data } = await callJson({
+        role: "fast",
+        schema: SameCompanySchema,
+        maxTokens: 200,
+        temperature: 0,
+        system: `You decide whether a stock listing is the same company as the one being researched. ${DATA_RULE}
+Unrelated companies can share a name (for example a private software startup and a listed electronics maker). Answer true only if the listing's business clearly matches what the research describes; if unsure, answer false.
+Return ONLY JSON: {"same": true|false, "reason": "one sentence"}`,
+        user: `Company being researched: ${sanitize(company, 100)}
+Stock listing: ${sanitize(fin.name ?? "", 100)} (${sanitize(fin.ticker ?? "", 20)})
+What the listing's business does: ${sanitize(fin.description, 700)}
+<research>
+${excerpt || "(nothing found)"}
+</research>`,
+      });
+      same = data.same;
+    } catch {
+      same = false;
+    }
+  }
+  if (same) {
+    log(`Kept market data for ${rejected.name} (${rejected.ticker}): its business matches what the sources describe.`);
+    return { ...fin, matchExtras: [] };
+  }
+  log(`Ignored market data for ${rejected.name} (${rejected.ticker}): the sources do not show it is the same company.`);
+  return checked.fin;
 }
 
 // ── 6. Critic + refine ──────────────────────────────────────────────────────
@@ -900,7 +957,8 @@ export async function compareNode(state: State, cfg: Cfg) {
       ]);
       const seen = new Set<string>();
       const hits = [...r1.hits, ...r2.hits].filter((h) => !seen.has(h.url) && seen.add(h.url)).slice(0, 7);
-      return { hits, fin };
+      // A namesake listing (same words in the name, different company) must not supply this company's numbers.
+      return { hits, fin: (await checkListing(name, fin, hits, [], c.log)) ?? fin };
     };
     const [a, b] = await Promise.all([gather(A), gather(B)]);
     const hitsAll = [...a.hits, ...b.hits];

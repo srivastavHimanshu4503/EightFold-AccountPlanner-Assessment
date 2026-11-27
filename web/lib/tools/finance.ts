@@ -2,51 +2,40 @@
 import YahooFinance from "yahoo-finance2";
 import { formatMoney } from "@/lib/format";
 import type { FinancialData } from "@/lib/schemas";
+import { bestListing, type ListingMatch } from "./listing";
 
 const g = globalThis as unknown as { __yf?: InstanceType<typeof YahooFinance> };
 const yf = (g.__yf ??= new YahooFinance({ suppressNotices: ["yahooSurvey"] }));
-
-const STOP = new Set(["inc", "inc.", "corp", "corporation", "co", "co.", "ltd", "limited", "plc", "llc", "the", "company", "group", "holdings", "sa", "ag", "nv", "se", "limited."]);
-const tokens = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9 ]+/g, " ")
-    .split(/\s+/)
-    .filter((t) => t && !STOP.has(t));
-
-/** Every meaningful word of the query must appear in the listed name; avoids "Stripe" -> some unrelated ticker. */
-function nameMatches(query: string, candidate: string): boolean {
-  const q = tokens(query);
-  const c = new Set(tokens(candidate));
-  return q.length > 0 && q.every((t) => c.has(t));
-}
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
 }
 
-export async function resolveTicker(company: string): Promise<{ symbol: string; name: string } | null> {
+/**
+ * The listing that best fits `company` (see lib/tools/listing.ts). `maxExtras` limits how many distinguishing words
+ * the listing's name may have beyond the company's own name; callers that cannot check the listing against any
+ * research pass a small number.
+ */
+export async function resolveTicker(company: string, maxExtras = Infinity): Promise<ListingMatch | null> {
   const res = await withTimeout(yf.search(company, { quotesCount: 6, newsCount: 0 }), 8000);
-  for (const q of res.quotes as unknown as { symbol?: string; quoteType?: string; shortname?: string; longname?: string }[]) {
-    if (q.quoteType !== "EQUITY" || !q.symbol) continue;
-    const name = q.longname || q.shortname || "";
-    if (nameMatches(company, name)) return { symbol: q.symbol, name };
-  }
-  return null;
+  const equities = (res.quotes as unknown as { symbol?: string; quoteType?: string; shortname?: string; longname?: string }[])
+    .filter((q) => q.quoteType === "EQUITY" && q.symbol)
+    .map((q) => ({ symbol: q.symbol as string, name: q.longname || q.shortname || "" }));
+  return bestListing(company, equities, maxExtras);
 }
 
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 export async function getFinancials(company: string): Promise<FinancialData> {
   const empty: FinancialData = { isPublic: false, history: [], annual: [] };
-  let match: { symbol: string; name: string } | null;
+  let match: ListingMatch | null;
   try {
     match = await resolveTicker(company);
   } catch {
     return empty;
   }
   if (!match) return empty;
-  const { symbol, name } = match;
+  const { symbol, name, extras } = match;
   const fiveYears = new Date(Date.now() - 5 * 365 * 864e5);
 
   const [quote, summary, chart, series] = await Promise.allSettled([
@@ -83,6 +72,9 @@ export async function getFinancials(company: string): Promise<FinancialData> {
     isPublic: true,
     ticker: symbol,
     name,
+    matchExtras: extras,
+    website: sp?.website,
+    description: sp?.longBusinessSummary ? sp.longBusinessSummary.slice(0, 700) : undefined,
     currency: (q.currency as string) ?? (q.financialCurrency as string) ?? "USD",
     price: num(q.regularMarketPrice),
     marketCap: num(q.marketCap),
@@ -101,7 +93,8 @@ export async function getFinancials(company: string): Promise<FinancialData> {
 /** Lightweight market cap lookup for competitor charts. Returns null for private companies. */
 export async function getMarketCap(company: string): Promise<{ name: string; ticker: string; marketCap: number } | null> {
   try {
-    const match = await resolveTicker(company);
+    // No research text to check the listing against here, so only accept a name that is (almost) the same.
+    const match = await resolveTicker(company, 1);
     if (!match) return null;
     const q = (await withTimeout(yf.quote(match.symbol), 8000)) as unknown as { marketCap?: number; currency?: string };
     if (!q.marketCap || (q.currency && q.currency !== "USD")) return null;
@@ -118,6 +111,8 @@ export function financialFacts(f: FinancialData): string {
   if (!f.isPublic) return "No public market data found (likely a private company). Do not invent exact revenue or valuation figures; label any estimate as (estimated).";
   const lines = [
     `Ticker: ${f.ticker} (${f.name})`,
+    f.matchExtras?.length &&
+      `Caution: the listed name has words the company name does not (${f.matchExtras.join(", ")}). Confirm it is the same company before relying on these figures.`,
     f.price !== undefined && `Share price: ${f.price} ${f.currency}`,
     f.marketCap !== undefined && `Market cap: ${formatMoney(f.marketCap, f.currency)}`,
     f.revenueTTM !== undefined && `Revenue (TTM): ${formatMoney(f.revenueTTM, f.currency)}`,

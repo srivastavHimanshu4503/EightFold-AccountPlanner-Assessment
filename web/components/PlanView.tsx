@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -15,7 +16,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { SECTION_TITLES, type AccountPlan, type SectionKey, type Source } from "@/lib/schemas";
+import { explainConfidence } from "@/lib/confidence";
 import { CitedText } from "./CitedText";
+import { ConfidenceDetail } from "./ConfidenceDetail";
 import { Badge, Card, cn, levelTone } from "./ui";
 import { Button } from "./ui";
 
@@ -118,6 +121,15 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
 }
 
 export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: AccountPlan; busy: boolean; onRefresh: (title: string) => void; readOnly?: boolean }) {
+  // Sections whose "why this confidence" panel is open.
+  const [open, setOpen] = useState<ReadonlySet<SectionKey>>(new Set());
+  const toggle = (k: SectionKey) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(k)) next.add(k);
+      return next;
+    });
+
   return (
     <div className="space-y-4">
       {(plan.warnings ?? []).length > 0 && (
@@ -137,6 +149,8 @@ export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: Ac
           if (!value || (Array.isArray(value) && !value.length)) return null;
           const Icon = ICONS[k];
           const conf = plan.confidence?.[k];
+          const why = !readOnly && conf ? explainConfidence(plan, k) : null;
+          const panelId = `why-${k}`;
           return (
             <Card key={k} className={cn("fade-up p-4", WIDE.includes(k) && "col-span-full")}>
               <header className="mb-3 flex items-center justify-between gap-2">
@@ -145,7 +159,23 @@ export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: Ac
                   {SECTION_TITLES[k]}
                 </h3>
                 <div className="flex items-center gap-1">
-                  {conf && (
+                  {conf && why && (
+                    <button
+                      type="button"
+                      onClick={() => toggle(k)}
+                      aria-expanded={open.has(k)}
+                      aria-controls={open.has(k) ? panelId : undefined}
+                      aria-label={`Confidence ${conf.level}. ${open.has(k) ? "Hide" : "Show"} why`}
+                      title="Why this confidence?"
+                      className="rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      <Badge tone={levelTone(conf.level)} className={cn("cursor-pointer hover:bg-muted", why.caution && "ring-1 ring-warning/60")}>
+                        {conf.level}
+                        {why.caution && <AlertTriangle className="size-3" aria-hidden />}
+                      </Badge>
+                    </button>
+                  )}
+                  {conf && !why && (
                     <Badge tone={levelTone(conf.level)} title={conf.rationale}>
                       {conf.level}
                     </Badge>
@@ -165,6 +195,7 @@ export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: Ac
                   )}
                 </div>
               </header>
+              {why && open.has(k) && <ConfidenceDetail id={panelId} explanation={why} allSources={plan.sources} />}
               <div className="text-sm leading-relaxed">
                 <Body k={k} plan={plan} />
               </div>

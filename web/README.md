@@ -59,6 +59,10 @@ Providers run in the order `exa, brave, serpapi, duckduckgo`, skipping any witho
 
 Why Exa first: in AIMultiple's independent search API benchmark (10 Nov 2026) it had the best accuracy among the providers tested (82.6%) at about 0.47 s median latency, and Tavily scored lowest, which is why Tavily was removed. Exa and Brave are tested here against local stubs of their documented APIs. They have not been run against the live services.
 
+## Why this confidence?
+
+Click a section's confidence badge to see the model's reasoning and the evidence behind it: the cited sources with their kinds, and how many distinct sites they come from. A warning icon on the badge means the evidence looks thin for the level, for example HIGH resting on one site or a rating with no cited sources. The level itself is still the model's judgement. A public company's financial snapshot is shown as verified market data.
+
 ## What changed since the last plan
 
 When a plan has an earlier version, a **Changes** tab appears next to Plan and Charts. Each section update keeps the version it replaces. A plan researched fresh for a company you already have is compared with your most recent earlier plan for that company.

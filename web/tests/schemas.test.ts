@@ -17,6 +17,10 @@ describe("plan schema tolerates the shapes real models return", () => {
     ["mixed", [1, "2", "[3]"], [1, 2, 3]],
     ["duplicates", [1, "1", "[1]"], [1]],
     ["junk is dropped", ["n/a", null, {}, "none"], []],
+    // Regression: a model wrote source 0 (counting from zero), which rejected the whole plan and failed a scheduled refresh.
+    ["zero and negatives are dropped, not fatal", [0, "0", "[0]", -1, 0.4, 2], [2]],
+    ["only a zero", [0], []],
+    ["huge and non-finite numbers", [Infinity, NaN, 7], [7]],
     ["a single value", "3", [3]],
     ["null", null, []],
   ])("citations: %s", (_name, input, expected) => {

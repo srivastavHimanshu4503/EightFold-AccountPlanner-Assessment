@@ -3,7 +3,7 @@
  * outside world replaced: model replies, web search, page reading and market data.
  */
 import { AIMessage } from "@langchain/core/messages";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, FinancialData } from "@/lib/schemas";
 
 // ── Test doubles ────────────────────────────────────────────────────────────
@@ -68,8 +68,9 @@ vi.mock("@/lib/tools/finance", async (orig) => ({
 
 import { getGraph } from "@/lib/agent/graph";
 import { RESET_INPUT } from "@/lib/agent/state";
-import { getPlan, getPreviousPlan, listPlans } from "@/lib/db";
+import { getPlan, getPreviousPlan, getWatch, listPlans, planStore } from "@/lib/db";
 import { diffPlans } from "@/lib/diff";
+import { runDueRefreshes } from "@/lib/refresh";
 
 // ── Scripted model replies ──────────────────────────────────────────────────
 
@@ -563,5 +564,116 @@ describe("compare and small talk", () => {
     const r = await run("research please");
     expect(r.plan).toBeUndefined();
     expect(r.done("reply")).toBe(1);
+  });
+});
+
+describe("scheduled re-research", () => {
+  const HOUR = 3_600_000;
+  const later = () => new Date(Date.now() + 25 * HOUR);
+
+  // The scheduler claims every plan that is due, whoever owns it, so a test must not leave its plan scheduled
+  // or the next test's scripted replies would be spent on it.
+  const scheduled: string[] = [];
+  afterEach(async () => {
+    for (const id of scheduled.splice(0)) await (await planStore()).setWatch(id, OWNER, null);
+  });
+
+  /** Builds a plan the normal way and puts it on a daily schedule. */
+  async function scheduledPlan(name: string) {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "Sell fraud detection" }), queries, () => fullPlan(), critique());
+    const first = await run("Research Acme", { thread: name });
+    expect(first.failed).toEqual([]);
+    const plan = first.plan!.plan;
+    expect((await (await planStore()).setWatch(plan.id, OWNER, 24)).ok).toBe(true);
+    scheduled.push(plan.id);
+    llm.calls.length = 0;
+    return plan;
+  }
+
+  it("re-researches the plan in place as its next version, without asking the model to route", async () => {
+    const plan = await scheduledPlan("refresh-1");
+    // The web now has one page it did not have before.
+    web.hits = [...web.hits, { title: "Acme acquires FraudCo", url: "https://techcrunch.com/acme-fraudco", snippet: "Acme bought FraudCo." }];
+    llm.json.push(
+      queries,
+      () => fullPlan({ company_overview: "Acme acquired FraudCo in 2026 and now sells to enterprises worldwide.", pain_points: ["Legacy core banking integration", "Rising chargebacks in cross-border sales"] }),
+      critique(),
+    );
+
+    const results = await runDueRefreshes(5, later());
+
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ planId: plan.id, company: "Acme", ok: true, version: 2 });
+    // What is recorded is new evidence (here: the one new source), not the number of sentences the model reworded.
+    expect(results[0].changes).toBe(1);
+    expect(llm.calls.some((c) => c.system.includes("intent router"))).toBe(false);
+    expect(llm.calls.some((c) => c.user.includes("Sell fraud detection"))).toBe(true); // it used the stored goal
+
+    // Same plan, next version; not a second plan.
+    expect((await getPlan(plan.id, OWNER))?.plan).toMatchObject({ version: 2, company_overview: expect.stringContaining("FraudCo") });
+    expect((await listPlans(OWNER)).filter((p) => p.threadId === "refresh-1")).toHaveLength(1);
+    const prev = (await getPreviousPlan(plan.id, OWNER))!;
+    expect(prev.kind).toBe("version");
+    expect(prev.plan.company_overview).toBe(plan.company_overview);
+
+    // The outcome is recorded and the next run is a full interval away.
+    const w = (await getWatch(plan.id, OWNER))!;
+    expect(w).toMatchObject({ lastStatus: "ok", lastChanges: results[0].changes });
+    expect(Date.parse(w.nextRunAt) - Date.now()).toBeGreaterThan(23 * HOUR);
+    expect((await listPlans(OWNER)).find((p) => p.id === plan.id)?.watch).toMatchObject({ everyHours: 24, lastStatus: "ok" });
+  });
+
+  it("leaves the conversation pointing at the refreshed plan, so a later section update builds on it", async () => {
+    const plan = await scheduledPlan("refresh-2");
+    llm.json.push(queries, () => fullPlan({ company_overview: "Acme is now a public-facing payments platform." }), critique());
+    await runDueRefreshes(5, later());
+
+    llm.json.push(
+      route({ intent: "SECTION_UPDATE", section: "competitors" }),
+      () => fullPlan({ competitors: [{ name: "Brand New Rival", differentiation: "Appeared this quarter", scores: { market_presence: 5, product_breadth: 5, enterprise_fit: 5, innovation: 9, pricing_power: 5 } }] }),
+      critique(),
+    );
+    const update = await run("Update the competitors section", { thread: "refresh-2" });
+    expect(update.failed).toEqual([]);
+    expect(update.plan!.plan).toMatchObject({ id: plan.id, version: 3 }); // v1 built, v2 refreshed, v3 updated
+    expect(update.plan!.plan.company_overview).toContain("public-facing"); // the refreshed text, not the original
+    expect((await listPlans(OWNER)).filter((p) => p.threadId === "refresh-2")).toHaveLength(1);
+  });
+
+  it("does nothing, and spends no model calls, when no plan is due", async () => {
+    await scheduledPlan("refresh-3");
+    expect(await runDueRefreshes(5, new Date())).toEqual([]);
+    expect(llm.calls).toEqual([]);
+  });
+
+  it("keeps the existing plan when the web search finds nothing, and records the failure", async () => {
+    const plan = await scheduledPlan("refresh-4");
+    web.hits = [];
+    llm.json.push(queries, () => fullPlan({ company_overview: "Written from memory alone." }), critique());
+
+    const [r] = await runDueRefreshes(5, later());
+
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/existing plan was kept/);
+    expect(llm.json).toHaveLength(2); // the model was never asked to write a plan
+    const kept = (await getPlan(plan.id, OWNER))!.plan;
+    expect(kept.version).toBe(1);
+    expect(kept.company_overview).toBe(plan.company_overview);
+    expect(await getWatch(plan.id, OWNER)).toMatchObject({ lastStatus: "failed", lastError: expect.stringMatching(/existing plan was kept/) });
+  });
+
+  it("records a model outage as a failed refresh and leaves the plan alone", async () => {
+    const plan = await scheduledPlan("refresh-5");
+    // nothing scripted: every model call fails
+    const [r] = await runDueRefreshes(5, later());
+    expect(r.ok).toBe(false);
+    expect((await getPlan(plan.id, OWNER))!.plan.version).toBe(1);
+    expect((await getWatch(plan.id, OWNER))!.lastStatus).toBe("failed");
+  });
+
+  it("only refreshes plans that are on a schedule", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Globex", goal: "g" }), queries, () => fullPlan(), critique());
+    const unscheduled = await run("Research Globex", { thread: "refresh-6" });
+    expect(await runDueRefreshes(5, later())).toEqual(expect.not.arrayContaining([expect.objectContaining({ planId: unscheduled.plan!.plan.id })]));
   });
 });

@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createPostgresStore } from "@/lib/store/postgres";
 import { EMPTY_CHARTS, UUID_A, makePlan } from "./fixtures";
 import { defineStoreContract } from "./store.contract";
+import { defineWatchContract } from "./watch.contract";
 
 const URL = process.env.TEST_DATABASE_URL?.trim();
 const suite = URL ? describe : describe.skip;
@@ -34,18 +35,20 @@ afterAll(async () => {
   await admin.end();
 });
 
+const make = async () => {
+  const { name, pool } = await freshSchema();
+  const store = await createPostgresStore(pool);
+  return {
+    store,
+    cleanup: async () => {
+      await store.close();
+      await admin!.query(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
+    },
+  };
+};
 if (URL) {
-  defineStoreContract("postgres", async () => {
-    const { name, pool } = await freshSchema();
-    const store = await createPostgresStore(pool);
-    return {
-      store,
-      cleanup: async () => {
-        await store.close();
-        await admin!.query(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
-      },
-    };
-  });
+  defineStoreContract("postgres", make);
+  defineWatchContract("postgres", make);
 }
 
 suite("postgres: several instances sharing one database", () => {
@@ -57,6 +60,36 @@ suite("postgres: several instances sharing one database", () => {
     await Promise.all([...pools, pool].map((p) => p.end()));
   });
 
+  it("skips plans another scheduler is in the middle of claiming, instead of waiting for them or taking them", async () => {
+    const { pool } = await freshSchema();
+    const a = await createPostgresStore(pool);
+    for (const [o, owner] of ["alice", "bob", "carol"].entries()) {
+      for (let i = 0; i < 4; i++) {
+        const id = `5000000${o}-0000-4000-8000-00000000000${i}`;
+        await a.savePlan(makePlan({ id, company: `Co${o}${i}` }), EMPTY_CHARTS, owner, `s-${o}-${i}`);
+        await a.setWatch(id, owner, 24);
+      }
+    }
+    const later = new Date(Date.now() + 30 * 3_600_000);
+
+    // Another instance has locked the three most overdue plans and has not finished claiming them.
+    const rival = await pool.connect();
+    await rival.query("BEGIN");
+    const held = (await rival.query<{ plan_id: string }>(`SELECT plan_id FROM plan_watches ORDER BY next_run_at LIMIT 3 FOR UPDATE`)).rows.map((r) => r.plan_id);
+    expect(held).toHaveLength(3);
+
+    let finished = false;
+    const claim = a.claimDueWatches(later, 20).then((r) => ((finished = true), r));
+    await sleep(300);
+    expect(finished).toBe(true); // did not block on the locked rows
+    const got = (await claim).map((d) => d.planId);
+    expect(got).toHaveLength(9); // everything else, and none of the three being claimed elsewhere
+    for (const id of held) expect(got).not.toContain(id);
+
+    await rival.query("COMMIT");
+    rival.release();
+    await a.close();
+  });
   it("takes the row lock before snapshotting, so a concurrent writer's version is what gets kept as history", async () => {
     const { pool } = await freshSchema();
     const a = await createPostgresStore(pool);

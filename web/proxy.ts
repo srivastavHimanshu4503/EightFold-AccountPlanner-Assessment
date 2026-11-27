@@ -11,7 +11,8 @@ export function proxy(req: NextRequest) {
   if (!accessRequired()) return NextResponse.next();
 
   const { pathname, search } = req.nextUrl;
-  const open = pathname === "/login" || pathname === "/api/login" || pathname === "/api/healthz";
+  // /api/cron/* is called by a scheduler, which has no browser cookie. Those routes check their own secret.
+  const open = pathname === "/login" || pathname === "/api/login" || pathname === "/api/healthz" || pathname.startsWith("/api/cron/");
   if (open || hasAccess(req)) return NextResponse.next();
 
   if (pathname.startsWith("/api/")) {

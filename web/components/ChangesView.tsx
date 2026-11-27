@@ -109,11 +109,25 @@ export function ChangesView({ data }: { data: ChangesResponse }) {
           {against}
           {day(previous.savedAt) && `, saved ${day(previous.savedAt)}`}.
         </p>
-        <p className="text-sm">
-          {diff.total === 0
-            ? "No material changes. Any differences were rewording only."
-            : `${diff.total} ${diff.total === 1 ? "change" : "changes"} found. Rewording without new facts or numbers is not counted.`}
-        </p>
+        {diff.total === 0 ? (
+          <p className="text-sm">No material changes. Any differences were rewording only.</p>
+        ) : (
+          <>
+            <p className="text-sm">
+              <strong className="font-semibold">
+                {diff.evidence} new {diff.evidence === 1 ? "source or changed figure" : "sources or changed figures"}
+              </strong>
+              {diff.total > diff.evidence && (
+                <span className="text-muted-foreground">, plus {diff.total - diff.evidence} differences in the written plan.</span>
+              )}
+            </p>
+            {diff.total > diff.evidence && (
+              <p className="text-xs text-muted-foreground">
+                Sources and verified figures show what changed in the world. The wording differences below also include the model phrasing the same facts differently, so read them with that in mind.
+              </p>
+            )}
+          </>
+        )}
       </Card>
 
       {diff.goal && (

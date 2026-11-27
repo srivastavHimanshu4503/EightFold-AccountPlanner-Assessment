@@ -7,6 +7,7 @@ import { ChartsView } from "./Charts";
 import { ChangesView, type ChangesResponse } from "./ChangesView";
 import { CompareView } from "./CompareView";
 import { PlanView } from "./PlanView";
+import { WatchControl } from "./WatchControl";
 import { Badge, Button, Spinner, cn } from "./ui";
 import { PROVIDER_LABEL } from "./types";
 
@@ -51,6 +52,7 @@ export function ResultsPanel({
   onTab,
   busy,
   onRefresh,
+  onWatchChange,
 }: {
   plan: AccountPlan | null;
   draft: AccountPlan | null;
@@ -61,6 +63,8 @@ export function ResultsPanel({
   onTab: (t: Tab) => void;
   busy: boolean;
   onRefresh: (text: string) => void;
+  /** Called after the re-research schedule of the open plan changed, so the plan list can be reloaded. */
+  onWatchChange?: () => void;
 }) {
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -110,7 +114,7 @@ export function ResultsPanel({
   const tabs: { id: Tab; label: string; icon: typeof LayoutList; show: boolean; count?: number }[] = [
     { id: "plan", label: "Plan", icon: LayoutList, show: !!plan },
     { id: "charts", label: "Charts", icon: BarChart3, show: !!charts },
-    { id: "changes", label: "Changes", icon: History, show: !!changes, count: changes?.diff?.total },
+    { id: "changes", label: "Changes", icon: History, show: !!changes, count: changes?.diff?.evidence },
     { id: "compare", label: "Compare", icon: GitCompare, show: !!comparison },
   ];
   const visible = tabs.filter((t) => t.show);
@@ -178,6 +182,7 @@ export function ResultsPanel({
             </div>
           )}
         </div>
+        {plan && <WatchControl planId={plan.id} planVersion={plan.version} disabled={busy} onChanged={onWatchChange} />}
         {exportError && (
           <p role="alert" className="rounded-md bg-danger/10 px-3 py-1.5 text-xs text-danger">
             {exportError}
@@ -200,7 +205,7 @@ export function ResultsPanel({
             >
               <t.icon className="size-4" aria-hidden />
               {t.label}
-              {t.count ? <Badge tone="primary">{t.count}</Badge> : null}
+              {t.count ? <Badge tone="primary" title="New sources and changed figures">{t.count}</Badge> : null}
             </button>
           ))}
         </div>

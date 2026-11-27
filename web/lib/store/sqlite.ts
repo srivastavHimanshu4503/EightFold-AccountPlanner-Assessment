@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
-import type { PlanRow, PlanStore, PreviousPlan } from "./types";
+import { MAX_WATCHES, WATCH_LEASE_MS, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type SetWatchResult, type Watch } from "./types";
+import { addHours, shortError, toWatch, type WatchRow } from "./watch";
 
 /** Opens (and migrates) a plan database. Pass ":memory:" for a throwaway one. */
 export function openSqlite(file: string): Database.Database {
@@ -43,6 +44,19 @@ export function openSqlite(file: string): Database.Database {
       saved_at    TEXT NOT NULL,
       PRIMARY KEY (plan_id, version)
     );
+    -- Plans that are re-researched on a schedule. Removed together with the plan.
+    CREATE TABLE IF NOT EXISTS plan_watches (
+      plan_id      TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+      owner_id     TEXT NOT NULL,
+      every_hours  INTEGER NOT NULL,
+      next_run_at  TEXT NOT NULL,
+      last_run_at  TEXT,
+      last_status  TEXT,
+      last_error   TEXT,
+      last_changes INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS plan_watches_due ON plan_watches (next_run_at);
+    CREATE INDEX IF NOT EXISTS plan_watches_owner ON plan_watches (owner_id);
   `);
   return conn;
 }
@@ -91,11 +105,33 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
     async listPlans(ownerId: string, limit = 50): Promise<PlanRow[]> {
       const rows = conn
         .prepare(
-          `SELECT id, thread_id, company, goal, version, updated_at FROM plans
-           WHERE owner_id = ? ORDER BY updated_at DESC LIMIT ?`,
+          `SELECT p.id, p.thread_id, p.company, p.goal, p.version, p.updated_at,
+                  w.every_hours, w.last_run_at, w.last_status, w.last_changes
+           FROM plans p LEFT JOIN plan_watches w ON w.plan_id = p.id
+           WHERE p.owner_id = ? ORDER BY p.updated_at DESC LIMIT ?`,
         )
-        .all(ownerId, limit) as { id: string; thread_id: string; company: string; goal: string; version: number; updated_at: string }[];
-      return rows.map((r) => ({ id: r.id, threadId: r.thread_id, company: r.company, goal: r.goal, version: r.version, updatedAt: r.updated_at }));
+        .all(ownerId, limit) as {
+          id: string; thread_id: string; company: string; goal: string; version: number; updated_at: string;
+          every_hours: number | null; last_run_at: string | null; last_status: string | null; last_changes: number | null;
+        }[];
+      return rows.map((r) => ({
+        id: r.id,
+        threadId: r.thread_id,
+        company: r.company,
+        goal: r.goal,
+        version: r.version,
+        updatedAt: r.updated_at,
+        ...(r.every_hours !== null
+          ? {
+              watch: {
+                everyHours: r.every_hours,
+                ...(r.last_run_at ? { lastRunAt: r.last_run_at } : {}),
+                ...(r.last_status === "ok" || r.last_status === "failed" ? { lastStatus: r.last_status } : {}),
+                ...(r.last_changes !== null ? { lastChanges: r.last_changes } : {}),
+              },
+            }
+          : {}),
+      })) as PlanRow[];
     },
 
     async getPlan(id: string, ownerId: string) {
@@ -135,6 +171,60 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
         return { plan: JSON.parse(earlier.plan_json), charts: JSON.parse(earlier.charts_json), kind: "company", savedAt: earlier.updated_at };
       }
       return null;
+    },
+
+    async setWatch(planId: string, ownerId: string, everyHours: number | null): Promise<SetWatchResult> {
+      return conn.transaction((): SetWatchResult => {
+        const plan = conn.prepare(`SELECT 1 FROM plans WHERE id = ? AND owner_id = ?`).get(planId, ownerId);
+        if (!plan) return { ok: false, reason: "not_found" };
+        if (everyHours === null) {
+          conn.prepare(`DELETE FROM plan_watches WHERE plan_id = ? AND owner_id = ?`).run(planId, ownerId);
+          return { ok: true, watch: null };
+        }
+        const others = conn.prepare(`SELECT COUNT(*) c FROM plan_watches WHERE owner_id = ? AND plan_id <> ?`).get(ownerId, planId) as { c: number };
+        if (others.c >= MAX_WATCHES) return { ok: false, reason: "limit" };
+        conn
+          .prepare(
+            `INSERT INTO plan_watches (plan_id, owner_id, every_hours, next_run_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT(plan_id) DO UPDATE SET every_hours = excluded.every_hours, next_run_at = excluded.next_run_at`,
+          )
+          .run(planId, ownerId, everyHours, addHours(new Date(), everyHours));
+        const row = conn.prepare(`SELECT * FROM plan_watches WHERE plan_id = ?`).get(planId) as WatchRow;
+        return { ok: true, watch: toWatch(row) };
+      })();
+    },
+
+    async getWatch(planId: string, ownerId: string): Promise<Watch | null> {
+      const row = conn.prepare(`SELECT * FROM plan_watches WHERE plan_id = ? AND owner_id = ?`).get(planId, ownerId) as WatchRow | undefined;
+      return row ? toWatch(row) : null;
+    },
+
+    async claimDueWatches(now: Date, limit: number, leaseMs = WATCH_LEASE_MS): Promise<DueWatch[]> {
+      return conn.transaction(() => {
+        const rows = conn
+          .prepare(
+            `SELECT w.plan_id, w.owner_id, w.every_hours, p.thread_id, p.company, p.goal
+             FROM plan_watches w JOIN plans p ON p.id = w.plan_id AND p.owner_id = w.owner_id
+             WHERE w.next_run_at <= ? ORDER BY w.next_run_at LIMIT ?`,
+          )
+          .all(now.toISOString(), limit) as { plan_id: string; owner_id: string; every_hours: number; thread_id: string; company: string; goal: string }[];
+        const lease = new Date(now.getTime() + leaseMs).toISOString();
+        const push = conn.prepare(`UPDATE plan_watches SET next_run_at = ? WHERE plan_id = ?`);
+        for (const r of rows) push.run(lease, r.plan_id);
+        return rows.map((r) => ({ planId: r.plan_id, ownerId: r.owner_id, threadId: r.thread_id, company: r.company, goal: r.goal, everyHours: r.every_hours }));
+      })();
+    },
+
+    async finishWatch(planId: string, result: { ok: boolean; error?: string; changes?: number }, now: Date) {
+      const row = conn.prepare(`SELECT every_hours FROM plan_watches WHERE plan_id = ?`).get(planId) as { every_hours: number } | undefined;
+      if (!row) return; // the plan was deleted or unwatched while the refresh ran
+      conn
+        .prepare(
+          `UPDATE plan_watches SET last_run_at = ?, last_status = ?, last_error = ?,
+             last_changes = CASE WHEN ? THEN ? ELSE last_changes END, next_run_at = ?
+           WHERE plan_id = ?`,
+        )
+        .run(now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok ? 1 : 0, result.changes ?? null, addHours(now, row.every_hours), planId);
     },
 
     async close() {

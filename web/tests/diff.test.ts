@@ -222,6 +222,36 @@ describe("confidence, scores, sources, warnings, goal", () => {
   });
 });
 
+describe("evidence count", () => {
+  const src = (id: number, url: string) => ({ id, title: `t${id}`, url, domain: "x", kind: "news" as const });
+
+  it("counts new sources and changed verified figures, not rewritten prose", () => {
+    const line = (rev: string) => `Revenue (TTM): ${rev}  |  Market cap: $30.00B  (ACME)\nGrowth is steady.`;
+    const d = diff(
+      { isPublic: true, ticker: "ACME", financial_snapshot: line("$4.10B"), pain_points: ["Manual reviews"], sources: [src(1, "https://a.example/x")] },
+      {
+        isPublic: true,
+        ticker: "ACME",
+        financial_snapshot: line("$4.60B"),
+        pain_points: ["Legacy core banking integration", "Slow onboarding"],
+        sources: [src(1, "https://a.example/x"), src(2, "https://b.example/y"), src(3, "https://c.example/z")],
+      },
+    );
+    expect(d.evidence).toBe(3); // one changed figure + two new sources
+    expect(d.total).toBeGreaterThan(d.evidence); // the pain-point rewrites are counted separately
+  });
+
+  it("does not count a source that disappeared, or one that only changed its tracking parameters", () => {
+    const d = diff({ sources: [src(1, "https://a.example/x?utm_source=a"), src(2, "https://gone.example/q")] }, { sources: [src(1, "https://www.a.example/x/")] });
+    expect(d.evidence).toBe(0);
+    expect(d.sources.removed).toHaveLength(1);
+  });
+
+  it("is zero when only the wording differs", () => {
+    expect(diff({ pain_points: ["Manual reviews"] }, { pain_points: ["Legacy core banking integration"] }).evidence).toBe(0);
+  });
+});
+
 describe("totals", () => {
   it("counts every individual change once", () => {
     const d = diff(

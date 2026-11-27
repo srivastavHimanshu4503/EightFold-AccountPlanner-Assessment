@@ -84,7 +84,27 @@ Click a section's confidence badge to see the model's reasoning and the evidence
 
 When a plan has an earlier version, a **Changes** tab appears next to Plan and Charts. Each section update keeps the version it replaces. A plan researched fresh for a company you already have is compared with your most recent earlier plan for that company.
 
-It lists new, removed and changed facts per section, verified figures (revenue, market cap, annual revenue), confidence moves, score moves of a point or more, new or dropped sources, warnings and a changed goal. Rewording is ignored. Items are matched by shared words, and a pair counts as changed only when the wording differs a lot or a number differs. Citation numbers are ignored because they shift between versions. The comparison runs on request from saved data (`GET /api/plans/:id/changes`), so it costs no model calls. Plans saved before this feature have no history until they are updated once.
+It lists new, removed and changed facts per section, verified figures (revenue, market cap, annual revenue), confidence moves, score moves of a point or more, new or dropped sources, warnings and a changed goal. Items are matched by shared words, and a pair counts as changed only when the wording differs a lot or a number differs, so small rewording is ignored. A larger rewrite still shows up, because the model words the same facts differently from run to run. For that reason the tab leads with **evidence**: new sources plus changed verified figures. That is the number on the tab badge, and the one to trust. The wording differences are listed separately. Citation numbers are ignored because they shift between versions. The comparison runs on request from saved data (`GET /api/plans/:id/changes`), so it costs no model calls. Plans saved before this feature have no history until they are updated once.
+
+## Scheduled re-research
+
+A plan can be re-researched automatically (daily, weekly or monthly, up to 5 plans per browser). A refresh runs the whole agent again and saves the result as the **next version of the same plan**, so the Changes tab shows what moved. It runs on the plan's own conversation, so later follow-ups and section updates build on the refreshed plan.
+
+The server does not run its own timer. That would fire once per instance, and stop when the server stops. Instead an external scheduler calls one endpoint:
+
+```bash
+# .env.local:  CRON_SECRET=<16+ random characters>   (CRON_BATCH=1..5, default 1)
+curl -X POST https://your-host/api/cron/refresh -H "Authorization: Bearer $CRON_SECRET"
+# {"claimed":1,"refreshed":1,"failed":0,"results":[{"planId":"...","company":"Notion","ok":true,"version":2,"changes":3}]}
+```
+
+Call it every 15 to 60 minutes (cron, GitHub Actions `schedule`, or your platform's scheduler). Each call refreshes at most `CRON_BATCH` plans that are due, one after another, and a call takes minutes when something is due. Without `CRON_SECRET` the endpoint answers 503 and the schedule control is hidden.
+
+- **Several instances are safe.** A plan being refreshed is leased, so two instances that are called at the same moment never refresh the same plan (Postgres uses `FOR UPDATE SKIP LOCKED`). If a run dies, the plan is picked up again after 30 minutes.
+- **Failures do not loop.** A failed refresh is recorded with its reason and tried again one full interval later. A refresh also fails, leaving the plan untouched, when the web search returns nothing, so a plan is never replaced by one written from model memory.
+- **Cost.** Every refresh uses model and search quota, as a manual run does. With Groq's free tier (8,000 tokens a minute, 200,000 a day) keep `CRON_BATCH=1` and few scheduled plans.
+- **The password gate.** `ACCESS_PASSWORD` protects the whole app, but `/api/cron/*` is exempt because a scheduler has no browser cookie. That route is guarded by `CRON_SECRET` alone, and failed attempts are rate limited per IP. Use a long random secret and HTTPS.
+- A schedule needs the plan's conversation. It refreshes on the same thread, so avoid chatting about that plan while a refresh is running.
 
 ## How the agent works
 

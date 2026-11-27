@@ -24,7 +24,7 @@ import { webSearch, toSource, type SearchHit } from "@/lib/tools/search";
 import { readPage, type PageDoc } from "@/lib/tools/scrape";
 import { financialFacts, formatMoney, getFinancials } from "@/lib/tools/finance";
 import { buildCharts } from "@/lib/charts/build";
-import { savePlan } from "@/lib/db";
+import { getPlan, savePlan } from "@/lib/db";
 import { extractIds, normalizeCitations } from "./citations";
 import { UserFacingError } from "./errors";
 import { DATA_RULE, sanitize } from "./sanitize";
@@ -154,10 +154,35 @@ function sourceBlock(hits: SearchHit[], pages: PageDoc[], limitChars = 2200): st
 
 // ── 1. Route ────────────────────────────────────────────────────────────────
 
+/**
+ * Set only by the scheduler (lib/refresh.ts), never from a request: the plan to re-research in place.
+ * The chat route builds its own run config, so a visitor cannot supply these.
+ */
+function refreshTarget(cfg: Cfg): { planId: string; company: string; goal: string } | null {
+  const c = cfg.configurable ?? {};
+  return typeof c.refresh_of === "string" && c.refresh_of
+    ? { planId: c.refresh_of, company: String(c.refresh_company ?? ""), goal: String(c.refresh_goal ?? "") }
+    : null;
+}
+
 export async function routeNode(state: State, cfg: Cfg) {
   return step(cfg, "route", async (c) => {
     const plan = state.plan ?? null;
     const input = state.userInput;
+
+    // A scheduled refresh already knows what to do, so it skips the model call and cannot be misrouted.
+    const refresh = refreshTarget(cfg);
+    if (refresh?.company) {
+      const goal = refresh.goal || "General account research";
+      c.detail(`REFRESH · ${refresh.company}`);
+      return {
+        routing: { intent: "NEW_COMPANY" as const, company: refresh.company, goal, section: "", compare_with: "" },
+        company: refresh.company,
+        goal,
+        section: "",
+        models: state.models ?? {},
+      };
+    }
     let decision;
     let routeMeta: LLMMeta | undefined;
     try {
@@ -630,6 +655,11 @@ export async function synthesizeNode(state: State, cfg: Cfg) {
   return step(cfg, "synthesize", async (c) => {
     const key = toSectionKey(state.section);
     const only = key ? [key] : null;
+    const refresh = refreshTarget(cfg);
+    // Never replace a researched plan with one written from model memory alone.
+    if (refresh && !(state.hits?.length)) {
+      throw new UserFacingError(`No web sources were found for ${state.company}, so the existing plan was kept as it is.`);
+    }
     if (!(state.hits?.length)) c.log("No web sources were found. The plan will rely on model knowledge and be marked low confidence.");
     let result: Awaited<ReturnType<typeof runSynthesis>>;
     try {
@@ -651,6 +681,14 @@ export async function synthesizeNode(state: State, cfg: Cfg) {
     // Delivering a plan that opens with "this company does not exist" as a success would mislead.
     if (!only && looksUnidentified(data)) throw new UserFacingError(insufficientEvidenceMessage(state));
     const plan = assemble({ ...state, models: llmModels(state, "deep", meta) }, data, only);
+    // A scheduled refresh becomes the next version of the plan it re-researched, so the Changes tab can show what moved.
+    if (refresh) {
+      const prior = await getPlan(refresh.planId, String(cfg.configurable?.owner_id ?? ""));
+      if (prior) {
+        plan.id = prior.plan.id;
+        plan.version = prior.plan.version + 1;
+      }
+    }
     const other = only ? null : mismatchedCompany(state.company, plan.company_overview ?? "");
     if (other) {
       plan.warnings = [`You asked for "${state.company}", but the sources describe "${other}". Check this is the company you meant; if not, try the full legal name or its website.`, ...(plan.warnings ?? [])];

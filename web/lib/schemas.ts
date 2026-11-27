@@ -117,12 +117,13 @@ const objectList = <T extends z.ZodType>(item: T) =>
 
 /** Source ids arrive as 1, "1", "[2]", "S3" or "source 4". Keep the digits; drop anything unusable. */
 const sourceId = z.preprocess((v) => {
-  if (typeof v === "number") return Number.isInteger(v) ? v : Math.round(v);
-  if (typeof v === "string") {
-    const m = v.match(/\d+/);
-    return m ? Number(m[0]) : undefined;
-  }
-  return undefined;
+  const n =
+    typeof v === "number" ? Math.round(v)
+    : typeof v === "string" ? (v.match(/\d+/) ? Number(v.match(/\d+/)![0]) : NaN)
+    : NaN;
+  // Source numbers start at 1. A model that writes 0 or -1 has made a mistake about one citation, not about the
+  // whole plan, so that citation is dropped instead of failing the entire reply.
+  return Number.isFinite(n) && n > 0 ? n : undefined;
 }, z.number().int().positive().optional());
 
 const citationList = z.preprocess(

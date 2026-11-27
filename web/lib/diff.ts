@@ -51,8 +51,14 @@ export interface PlanDiff {
   sources: { added: Source[]; removed: Source[] };
   warnings: ItemDelta;
   goal?: { before: string; after: string };
-  /** Number of individual changes, for a badge. */
+  /** Number of individual differences, of any kind. */
   total: number;
+  /**
+   * Differences that reflect something found in the world rather than the model wording things differently:
+   * changed verified figures plus newly found sources. Models rephrase and reshuffle prose between runs, so
+   * `total` is noisy; this is the count worth alerting on.
+   */
+  evidence: number;
 }
 
 // ── Text similarity ─────────────────────────────────────────────────────────
@@ -371,5 +377,7 @@ export function diffPlans(
     count(warnings) +
     (goal ? 1 : 0);
 
-  return { sections, numbers, scores, sources, warnings, ...(goal ? { goal } : {}), total };
+  const evidence = numbers.length + sources.added.length;
+
+  return { sections, numbers, scores, sources, warnings, ...(goal ? { goal } : {}), total, evidence };
 }

@@ -55,6 +55,16 @@ export const env = {
   get databaseUrl() {
     return clean(process.env.DATABASE_URL);
   },
+  /** Bearer token the scheduler (cron) must present to POST /api/cron/refresh. 16+ characters, or scheduling is off. */
+  get cronSecret() {
+    const s = clean(process.env.CRON_SECRET);
+    return s.length >= 16 ? s : "";
+  },
+  /** Plans re-researched per scheduler call. Each costs model and search quota, so the default is 1 (max 5). */
+  get cronBatch() {
+    const n = Math.floor(Number(process.env.CRON_BATCH));
+    return Number.isFinite(n) && n >= 1 ? Math.min(n, 5) : 1;
+  },
   get rateLimitPerMinute() {
     const n = Number(process.env.RATE_LIMIT_PER_MINUTE);
     return Number.isFinite(n) && n > 0 ? n : 12;

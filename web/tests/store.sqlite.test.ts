@@ -6,12 +6,14 @@ import { describe, expect, it } from "vitest";
 import { createSqliteStore, openSqlite } from "@/lib/store/sqlite";
 import { UUID_A } from "./fixtures";
 import { defineStoreContract } from "./store.contract";
+import { defineWatchContract } from "./watch.contract";
 
-defineStoreContract("sqlite", async () => {
-  const conn = openSqlite(":memory:");
-  const store = createSqliteStore(conn);
+const make = async () => {
+  const store = createSqliteStore(openSqlite(":memory:"));
   return { store, cleanup: () => store.close() };
-});
+};
+defineStoreContract("sqlite", make);
+defineWatchContract("sqlite", make);
 
 describe("sqlite: migrating a database from before owner scoping existed", () => {
   it("adds the owner column and hides legacy rows instead of exposing them", async () => {

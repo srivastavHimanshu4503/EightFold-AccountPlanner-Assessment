@@ -344,7 +344,7 @@ function Inner() {
 
         {/* Results */}
         <section aria-label="Results" className={cn("min-h-0 min-w-0 bg-background", mobileView === "results" ? "block" : "hidden lg:block")}>
-          <ResultsPanel plan={plan} draft={draft} draftStage={draftStage} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} />
+          <ResultsPanel plan={plan} draft={draft} draftStage={draftStage} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} onWatchChange={() => void refreshPlans()} />
         </section>
       </div>
     </div>

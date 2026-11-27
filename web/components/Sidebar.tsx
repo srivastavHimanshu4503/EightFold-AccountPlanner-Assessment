@@ -1,6 +1,6 @@
 "use client";
 
-import { History, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, History, Plus, Trash2 } from "lucide-react";
 import { Button, cn } from "./ui";
 
 export interface PlanRow {
@@ -10,7 +10,11 @@ export interface PlanRow {
   goal: string;
   version: number;
   updatedAt: string;
+  /** Present when the plan is re-researched on a schedule. */
+  watch?: { everyHours: number; lastRunAt?: string; lastStatus?: "ok" | "failed"; lastChanges?: number };
 }
+
+const EVERY: Record<number, string> = { 24: "daily", 168: "weekly", 720: "monthly" };
 
 function ago(iso: string): string {
   const s = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
@@ -62,6 +66,15 @@ export function Sidebar({
               <span className="block text-[11px] text-muted-foreground">
                 v{p.version} · {ago(p.updatedAt)}
               </span>
+              {p.watch && (
+                <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <CalendarClock className="size-3 shrink-0" aria-hidden />
+                  <span className="truncate">
+                    Re-researched {EVERY[p.watch.everyHours] ?? `every ${p.watch.everyHours} h`}
+                    {p.watch.lastStatus === "failed" ? " · last check failed" : p.watch.lastChanges ? ` · ${p.watch.lastChanges} new` : ""}
+                  </span>
+                </span>
+              )}
             </button>
             <button
               type="button"

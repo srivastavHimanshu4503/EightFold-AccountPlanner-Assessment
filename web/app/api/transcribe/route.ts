@@ -1,4 +1,4 @@
-import { requireAccess } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
 import { env } from "@/lib/env";
 import { clientIp, json, rateLimit } from "@/lib/http";
 
@@ -11,8 +11,8 @@ const MIN_BYTES = 1500; // a real recording is bigger than this even at 0.5 s
 const JUNK = new Set(["", ".", "you", "bye", "bye.", "thank you.", "thank you", "thanks for watching!", "thanks for watching.", "okay.", "uh", "um", "mm-hmm."]);
 
 export async function POST(req: Request) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
+  const g = await guard(req, "voice:transcribe", { mutating: true });
+  if (!g.ok) return g.res;
   if (!env.groqKey) return json({ error: "Voice input needs GROQ_API_KEY (Whisper)." }, 503);
   const limit = rateLimit(`stt:${clientIp(req)}`, 20);
   if (!limit.ok) return json({ error: `Too many requests. Try again in ${limit.retryAfter}s.` }, 429);

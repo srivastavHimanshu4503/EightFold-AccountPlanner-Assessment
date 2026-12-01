@@ -1,8 +1,8 @@
-import { requireAccess } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
+import { withOwnerCookie } from "@/lib/auth/principal";
 import { getPlan, getPreviousPlan } from "@/lib/db";
 import { diffPlans } from "@/lib/diff";
 import { UUID, json } from "@/lib/http";
-import { resolveOwner, withOwnerCookie } from "@/lib/identity";
 
 export const runtime = "nodejs";
 
@@ -13,11 +13,11 @@ export const runtime = "nodejs";
  * someone else answers 404.
  */
 export async function GET(req: Request, ctx: RouteContext<"/api/plans/[id]/changes">) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
+  const g = await guard(req, "plan:read");
+  if (!g.ok) return g.res;
+  const owner = g.owner;
   const { id } = await ctx.params;
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
-  const owner = resolveOwner(req);
   const current = await getPlan(id, owner.id);
   if (!current) return withOwnerCookie(json({ error: "Plan not found." }, 404), owner);
 

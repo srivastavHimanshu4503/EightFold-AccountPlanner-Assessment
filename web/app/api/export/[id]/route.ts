@@ -1,7 +1,7 @@
-import { requireAccess } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
+import { withOwnerCookie } from "@/lib/auth/principal";
 import { getPlan } from "@/lib/db";
 import { UUID, json } from "@/lib/http";
-import { resolveOwner, withOwnerCookie } from "@/lib/identity";
 import { planToCsv, planToJson } from "@/lib/export/csv";
 import { planToMarkdown } from "@/lib/export/markdown";
 import { planToPdf } from "@/lib/export/pdf";
@@ -23,15 +23,15 @@ const FORMATS: Record<string, { mime: string; build: Build; fallback?: boolean }
 };
 
 export async function GET(req: Request, ctx: RouteContext<"/api/export/[id]">) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
+  const g = await guard(req, "plan:export");
+  if (!g.ok) return g.res;
+  const owner = g.owner;
   const { id } = await ctx.params;
   const format = new URL(req.url).searchParams.get("format") ?? "pdf";
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
   const spec = Object.hasOwn(FORMATS, format) ? FORMATS[format] : undefined; // own keys only: "constructor" is not a format
   if (!spec) return json({ error: `format must be one of: ${Object.keys(FORMATS).join(", ")}.` }, 400);
 
-  const owner = resolveOwner(req);
   const found = await getPlan(id, owner.id);
   if (!found) return withOwnerCookie(json({ error: "Plan not found." }, 404), owner);
   const { plan, charts } = found;

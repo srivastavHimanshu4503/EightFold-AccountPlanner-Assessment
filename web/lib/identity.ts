@@ -1,17 +1,17 @@
 /**
- * Anonymous per-browser identity.
+ * Guest identity, and the signing key shared by every signed cookie.
  *
- * Each browser gets a random owner id stored in a signed, httpOnly cookie. Saved plans and
- * agent memory are scoped to that id, so one visitor cannot list, open, export, delete or
- * continue another visitor's work, even by guessing ids.
+ * A browser that has not signed in gets a random owner id stored in a signed, httpOnly cookie. Plans and
+ * agent memory are scoped to that id, so one visitor cannot list, open, export, delete or continue another
+ * visitor's work, even by guessing ids.
  *
- * This is NOT login: it does not stop strangers from using the app (and your API keys), and
- * clearing cookies orphans a browser's saved plans. Put real authentication in front of the app
- * before exposing it publicly.
+ * A guest id is NOT a login: clearing cookies orphans a browser's plans. Accounts (lib/auth) are the login.
+ * This file stays free of database imports because proxy.ts imports it.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { parseCookie } from "@/lib/cookies";
 import { DATA_DIR } from "@/lib/paths";
 
 export const COOKIE = "ap_uid";
@@ -52,13 +52,7 @@ function secret(): Buffer {
 export const hmac = (data: string) => crypto.createHmac("sha256", secret()).update(data).digest("base64url");
 const sign = hmac;
 
-export function parseCookie(header: string | null, name: string): string | undefined {
-  for (const part of (header ?? "").split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return undefined;
-}
+export { parseCookie };
 
 /** Returns the uid if the cookie value is well-formed and its signature is valid. */
 function verify(value: string | undefined): string | null {
@@ -74,24 +68,14 @@ function verify(value: string | undefined): string | null {
   return a.length === b.length && crypto.timingSafeEqual(a, b) ? uid : null;
 }
 
-export interface Owner {
-  id: string;
-  /** Set-Cookie header value to attach to the response when a new identity was issued. */
-  setCookie?: string;
+/** The guest id in the request's cookie, if it is genuine (right shape, valid signature). */
+export function readGuestId(req: Request): string | null {
+  return verify(parseCookie(req.headers.get("cookie"), COOKIE));
 }
 
-export function resolveOwner(req: Request): Owner {
-  const existing = verify(parseCookie(req.headers.get("cookie"), COOKIE));
-  if (existing) return { id: existing };
-
+/** A new guest identity, with the cookie that carries it. */
+export function issueGuest(req: Request): { id: string; setCookie: string } {
   const id = crypto.randomUUID();
   const secure = new URL(req.url).protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
-  const setCookie = `${COOKIE}=${id}.${sign(id)}; Path=/; Max-Age=${MAX_AGE}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
-  return { id, setCookie };
-}
-
-/** Adds the identity cookie to a response when one was just issued. */
-export function withOwnerCookie(res: Response, owner: Owner): Response {
-  if (owner.setCookie) res.headers.append("Set-Cookie", owner.setCookie);
-  return res;
+  return { id, setCookie: `${COOKIE}=${id}.${sign(id)}; Path=/; Max-Age=${MAX_AGE}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}` };
 }

@@ -13,12 +13,12 @@ export async function* streamChat(
     signal,
   });
   if (res.status === 401) {
-    // The access session expired (or the visitor never signed in): go to the sign-in page.
-    window.location.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`);
-    yield { type: "error", message: "Your session expired. Redirecting to sign in…" };
+    // The session expired, or the visitor never signed in. The body says which sign-in the server wants.
+    const body = (await res.json().catch(() => ({}))) as { accountRequired?: boolean };
+    window.location.replace(`${body.accountRequired ? "/signin" : "/login"}?next=${encodeURIComponent(window.location.pathname)}`);
+    yield { type: "error", message: "Your session expired. Redirecting to sign in..." };
     return;
-  }
-  if (!res.ok || !res.body) {
+  }  if (!res.ok || !res.body) {
     let msg = `Request failed (${res.status}).`;
     try {
       const body = (await res.json()) as { error?: string };

@@ -1,4 +1,5 @@
-import { accessRequired, requireAccess } from "@/lib/access";
+import { accessRequired } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
 import { backend } from "@/lib/db";
 import { env, type ProviderId } from "@/lib/env";
 import { json } from "@/lib/http";
@@ -44,8 +45,8 @@ async function storageStatus(probe: boolean) {
  * GET /api/health?probe=1    -> also sends a tiny request to each configured provider and to the database
  */
 export async function GET(req: Request) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
+  const g = await guard(req, "app:use");
+  if (!g.ok) return g.res;
   const probe = new URL(req.url).searchParams.get("probe") === "1";
   const providers = await Promise.all(
     IDS.map(async (id) => {

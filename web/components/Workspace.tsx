@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Menu, X } from "lucide-react";
 import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
+import { fetchMe, type Me } from "@/lib/client/auth";
 import { streamChat } from "@/lib/client/sse";
 import { Chat } from "./Chat";
 import { Composer } from "./Composer";
@@ -68,6 +69,7 @@ function Inner() {
   const [stepsMode, setStepsMode] = useState<StepsMode>("auto");
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
   const abort = useRef<AbortController | null>(null);
 
   // Persist the conversation for this session.
@@ -106,6 +108,7 @@ function Inner() {
       .then((r) => (r.ok ? r.json() : { plans: [] }))
       .then((d: { plans: PlanRow[] }) => setPlans(d.plans))
       .catch(() => undefined);
+    void fetchMe().then(setMe);
     void fetch("/api/health", { cache: "no-store" })
       .then((r) => r.json())
       .then((h: Health) => setHealth(h))
@@ -263,7 +266,7 @@ function Inner() {
   const summary = lastRun ? runSummary(lastRun) : null;
   const stepsShown = stepsMode === "open" || (stepsMode === "auto" && running);
 
-  const sidebar = <Sidebar plans={plans} activeId={plan?.id} onOpen={openPlan} onDelete={removePlan} onNew={startNew} disabled={running} health={health} />;
+  const sidebar = <Sidebar plans={plans} activeId={plan?.id} onOpen={openPlan} onDelete={removePlan} onNew={startNew} disabled={running} health={health} me={me} />;
 
   return (
     <div className="flex h-dvh bg-background">

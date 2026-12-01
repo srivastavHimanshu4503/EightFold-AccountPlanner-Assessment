@@ -1,6 +1,8 @@
 "use client";
 
 import { LogOut, Plus, Trash2 } from "lucide-react";
+import type { Me } from "@/lib/client/auth";
+import { AccountMenu } from "./AccountMenu";
 import { SystemStatus } from "./SystemStatus";
 import { cn } from "./ui";
 import type { Health } from "./types";
@@ -44,6 +46,7 @@ export function Sidebar({
   onNew,
   disabled,
   health,
+  me,
 }: {
   plans: PlanRow[];
   activeId?: string;
@@ -52,6 +55,7 @@ export function Sidebar({
   onNew: () => void;
   disabled: boolean;
   health: Health | null;
+  me: Me | null;
 }) {
   return (
     <nav aria-label="Saved plans" className="flex h-full flex-col justify-between bg-sidebar p-4 text-sidebar-text">
@@ -111,6 +115,7 @@ export function Sidebar({
       </div>
 
       <div className="mt-3 flex items-center gap-1 border-t border-sidebar-active pt-3">
+        <AccountMenu me={me} />
         <SystemStatus health={health} />
         {health?.access?.required && (
           <button

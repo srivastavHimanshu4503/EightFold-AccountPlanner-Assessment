@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCESS_COOKIE, checkPassword, hasAccess, issueAccessCookie, requireAccess } from "@/lib/access";
-import { resolveOwner } from "@/lib/identity";
+import { issueGuest, readGuestId } from "@/lib/identity";
 import { rateLimit, sameOrigin } from "@/lib/http";
 import { sanitize } from "@/lib/agent/sanitize";
 import { assertPublicUrl } from "@/lib/tools/scrape";
@@ -9,20 +9,19 @@ import { assertPublicUrl } from "@/lib/tools/scrape";
 const req = (headers: Record<string, string> = {}, url = "http://localhost:3000/api/x") => new Request(url, { headers });
 const cookieOf = (setCookie: string) => setCookie.split(";")[0];
 
-describe("owner identity cookie", () => {
+describe("guest identity cookie", () => {
   it("issues a signed httpOnly cookie to a new visitor and recognises it afterwards", () => {
-    const first = resolveOwner(req());
+    const first = issueGuest(req());
     expect(first.setCookie).toMatch(/HttpOnly/);
     expect(first.setCookie).toMatch(/SameSite=Lax/);
     expect(first.setCookie).not.toMatch(/Secure/);
-    const again = resolveOwner(req({ cookie: cookieOf(first.setCookie!) }));
-    expect(again.id).toBe(first.id);
-    expect(again.setCookie).toBeUndefined();
+    expect(readGuestId(req({ cookie: cookieOf(first.setCookie) }))).toBe(first.id);
+    expect(readGuestId(req())).toBeNull();
   });
 
   it("marks the cookie Secure over https or behind a TLS proxy", () => {
-    expect(resolveOwner(req({}, "https://planner.example/api")).setCookie).toMatch(/; Secure/);
-    expect(resolveOwner(req({ "x-forwarded-proto": "https" })).setCookie).toMatch(/; Secure/);
+    expect(issueGuest(req({}, "https://planner.example/api")).setCookie).toMatch(/; Secure/);
+    expect(issueGuest(req({ "x-forwarded-proto": "https" })).setCookie).toMatch(/; Secure/);
   });
 
   it.each([
@@ -30,15 +29,12 @@ describe("owner identity cookie", () => {
     ["no signature", (v: string) => v.split(".")[0]],
     ["edited uid", (v: string) => v.replace(/^[0-9a-f]{8}/, "00000000")],
     ["garbage", () => "not-a-cookie"],
-  ])("rejects a cookie with %s and issues a fresh identity", (_n, mutate) => {
-    const real = resolveOwner(req());
-    const value = cookieOf(real.setCookie!).split("=")[1];
-    const forged = resolveOwner(req({ cookie: `ap_uid=${mutate(value)}` }));
-    expect(forged.id).not.toBe(real.id);
-    expect(forged.setCookie).toBeDefined();
+  ])("rejects a cookie with %s", (_n, mutate) => {
+    const real = issueGuest(req());
+    const value = cookieOf(real.setCookie).split("=")[1];
+    expect(readGuestId(req({ cookie: `ap_uid=${mutate(value)}` }))).toBeNull();
   });
 });
-
 describe("access password gate", () => {
   beforeEach(() => {
     vi.stubEnv("ACCESS_PASSWORD", "correct-horse-battery-staple");
@@ -78,7 +74,7 @@ describe("access password gate", () => {
     for (const value of [`${future}.AAAA`, `${future}`, "lol", "", `NaN.x`]) {
       expect(hasAccess(req({ cookie: `${ACCESS_COOKIE}=${value}` }))).toBe(false);
     }
-    const owner = cookieOf(resolveOwner(req()).setCookie!).split("=")[1];
+    const owner = cookieOf(issueGuest(req()).setCookie).split("=")[1];
     expect(hasAccess(req({ cookie: `${ACCESS_COOKIE}=${owner}` }))).toBe(false);
   });
 

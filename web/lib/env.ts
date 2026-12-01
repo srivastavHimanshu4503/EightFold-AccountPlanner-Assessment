@@ -65,6 +65,21 @@ export const env = {
     const n = Math.floor(Number(process.env.CRON_BATCH));
     return Number.isFinite(n) && n >= 1 ? Math.min(n, 5) : 1;
   },
+  /** When true, nothing works without a signed-in account (no guest mode). */
+  get requireAccount() {
+    return /^(1|true|yes|on)$/i.test(clean(process.env.REQUIRE_ACCOUNT));
+  },
+  /** When false, only addresses listed in ADMIN_EMAILS can create an account; an administrator adds everyone else. */
+  get allowRegistration() {
+    return !/^(0|false|no|off)$/i.test(clean(process.env.ALLOW_REGISTRATION));
+  },
+  /** Addresses that become administrators when they register. Compared case-insensitively. */
+  get adminEmails(): string[] {
+    return clean(process.env.ADMIN_EMAILS)
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  },
   get rateLimitPerMinute() {
     const n = Number(process.env.RATE_LIMIT_PER_MINUTE);
     return Number.isFinite(n) && n > 0 ? n : 12;

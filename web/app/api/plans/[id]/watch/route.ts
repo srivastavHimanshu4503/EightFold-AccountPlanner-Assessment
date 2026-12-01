@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { requireAccess } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
+import { withOwnerCookie } from "@/lib/auth/principal";
 import { getWatch, planStore } from "@/lib/db";
 import { env } from "@/lib/env";
-import { UUID, json, sameOrigin } from "@/lib/http";
-import { resolveOwner, withOwnerCookie } from "@/lib/identity";
+import { UUID, json } from "@/lib/http";
 import { MAX_WATCHES, WATCH_INTERVALS } from "@/lib/store/types";
 
 export const runtime = "nodejs";
@@ -16,18 +16,18 @@ const Body = z.object({ everyHours: z.union([z.null(), z.literal(WATCH_INTERVALS
 const info = () => ({ available: !!env.cronSecret, intervals: WATCH_INTERVALS, max: MAX_WATCHES });
 
 export async function GET(req: Request, ctx: RouteContext<"/api/plans/[id]/watch">) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
+  const g = await guard(req, "plan:read");
+  if (!g.ok) return g.res;
+  const owner = g.owner;
   const { id } = await ctx.params;
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
-  const owner = resolveOwner(req);
   return withOwnerCookie(json({ watch: await getWatch(id, owner.id), ...info() }), owner);
 }
 
 export async function PUT(req: Request, ctx: RouteContext<"/api/plans/[id]/watch">) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
-  if (!sameOrigin(req)) return json({ error: "Cross-site request blocked." }, 403);
+  const g = await guard(req, "plan:schedule", { mutating: true });
+  if (!g.ok) return g.res;
+  const owner = g.owner;
   const { id } = await ctx.params;
   if (!UUID.test(id)) return json({ error: "Invalid id." }, 400);
 
@@ -38,7 +38,6 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/plans/[id]/watch
     return json({ error: "Scheduled re-research is not set up on this server (CRON_SECRET is not set)." }, 409);
   }
 
-  const owner = resolveOwner(req);
   const res = await (await planStore()).setWatch(id, owner.id, everyHours);
   if (!res.ok) {
     return withOwnerCookie(

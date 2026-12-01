@@ -1,13 +1,13 @@
-import { requireAccess } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
+import { withOwnerCookie } from "@/lib/auth/principal";
 import { listPlans } from "@/lib/db";
 import { json } from "@/lib/http";
-import { resolveOwner, withOwnerCookie } from "@/lib/identity";
 
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
-  const owner = resolveOwner(req);
+  const g = await guard(req, "plan:list");
+  if (!g.ok) return g.res;
+  const owner = g.owner;
   return withOwnerCookie(json({ plans: await listPlans(owner.id) }), owner);
 }

@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { requireAccess } from "@/lib/access";
+import { guard } from "@/lib/auth/guard";
+import { withOwnerCookie } from "@/lib/auth/principal";
 import { getGraph } from "@/lib/agent/graph";
 import { RESET_INPUT } from "@/lib/agent/state";
 import { env } from "@/lib/env";
 import { isUserFacing } from "@/lib/agent/errors";
-import { clientIp, json, rateLimit, sameOrigin } from "@/lib/http";
-import { resolveOwner, withOwnerCookie } from "@/lib/identity";
+import { clientIp, json, rateLimit } from "@/lib/http";
 import type { AgentEvent } from "@/lib/schemas";
 
 export const runtime = "nodejs";
@@ -17,9 +17,8 @@ const Body = z.object({
 });
 
 export async function POST(req: Request) {
-  const denied = requireAccess(req);
-  if (denied) return denied;
-  if (!sameOrigin(req)) return json({ error: "Cross-site request blocked." }, 403);
+  const g = await guard(req, "agent:run", { mutating: true });
+  if (!g.ok) return g.res;
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return json({ error: "Invalid request." }, 400);
 
@@ -29,7 +28,7 @@ export async function POST(req: Request) {
   }
 
   const { sessionId, message } = parsed.data;
-  const owner = resolveOwner(req);
+  const owner = g.owner;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({

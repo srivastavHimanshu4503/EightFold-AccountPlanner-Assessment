@@ -5,12 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Lock } from "lucide-react";
 import { Mark } from "@/components/Sidebar";
 import { Button, Card } from "@/components/ui";
-
-/** Only same-site relative paths are allowed, so a crafted ?next= cannot bounce users to another site. */
-function safeNext(raw: string | null): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || raw.startsWith("/login")) return "/";
-  return raw;
-}
+import { safeNext } from "@/lib/client/auth";
 
 export function LoginForm() {
   const params = useSearchParams();

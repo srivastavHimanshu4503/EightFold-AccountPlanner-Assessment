@@ -5,51 +5,44 @@
  * back exactly as it was written, with its keys in the same order, whichever backend is used.
  */
 import type pg from "pg";
-import { withSetupLock } from "@/lib/pg";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
-import { MAX_WATCHES, WATCH_LEASE_MS, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type SetWatchResult, type Watch } from "./types";
+import { MAX_WATCHES, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
 import { addHours, shortError, toWatch, type WatchRow } from "./watch";
-
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS plans (
-    id          TEXT PRIMARY KEY,
-    owner_id    TEXT NOT NULL,
-    thread_id   TEXT NOT NULL,
-    company     TEXT NOT NULL,
-    goal        TEXT NOT NULL DEFAULT '',
-    version     INTEGER NOT NULL DEFAULT 1,
-    plan_json   TEXT NOT NULL,
-    charts_json TEXT NOT NULL,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS plans_owner ON plans (owner_id, updated_at DESC);
-  CREATE INDEX IF NOT EXISTS plans_owner_company ON plans (owner_id, (lower(trim(company))));
-  CREATE TABLE IF NOT EXISTS plan_versions (
-    plan_id     TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-    version     INTEGER NOT NULL,
-    owner_id    TEXT NOT NULL,
-    plan_json   TEXT NOT NULL,
-    charts_json TEXT NOT NULL,
-    saved_at    TEXT NOT NULL,
-    PRIMARY KEY (plan_id, version)
-  );
-  CREATE TABLE IF NOT EXISTS plan_watches (
-    plan_id      TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
-    owner_id     TEXT NOT NULL,
-    every_hours  INTEGER NOT NULL,
-    next_run_at  TEXT NOT NULL,
-    last_run_at  TEXT,
-    last_status  TEXT,
-    last_error   TEXT,
-    last_changes INTEGER
-  );
-  CREATE INDEX IF NOT EXISTS plan_watches_due ON plan_watches (next_run_at);
-  CREATE INDEX IF NOT EXISTS plan_watches_owner ON plan_watches (owner_id);
-`;
+import { addMs, nextFailureState, toRecord, toUser, type UserRow } from "./accounts";
+import { migratePostgres } from "./migrations";
 
 export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
-  await withSetupLock(pool, () => pool.query(SCHEMA));
+  await migratePostgres(pool);
+
+  /**
+   * Runs `apply` for one user inside a transaction that first locks every enabled administrator (always in id order, so
+   * two of these cannot deadlock). If `removesAdmin` and the target is the last enabled administrator, nothing is changed.
+   */
+  async function changeAdmin(id: string, removesAdmin: boolean, apply: (client: pg.PoolClient) => Promise<void>): Promise<AdminChange> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const admins = (await client.query<{ id: string }>(`SELECT id FROM users WHERE role = 'admin' AND disabled = 0 ORDER BY id FOR UPDATE`)).rows.map((r) => r.id);
+      const target = (await client.query<{ role: string; disabled: number }>(`SELECT role, disabled FROM users WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+      if (!target) {
+        await client.query("COMMIT");
+        return "not_found";
+      }
+      const isActiveAdmin = target.role === "admin" && target.disabled === 0;
+      if (removesAdmin && isActiveAdmin && admins.filter((a) => a !== id).length === 0) {
+        await client.query("COMMIT");
+        return "last_admin";
+      }
+      await apply(client);
+      await client.query("COMMIT");
+      return "ok";
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
 
   return {
     async savePlan(plan: AccountPlan, charts: ChartBundle, ownerId: string, sessionId: string) {
@@ -239,6 +232,133 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
          WHERE plan_id = $1`,
         [planId, now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok, result.changes ?? null],
       );
+    },
+
+    // ── accounts and sessions ───────────────────────────────────────────────
+
+    async createUser({ id, email, passwordHash, role }: { id: string; email: string; passwordHash: string; role: Role }): Promise<CreateUserResult> {
+      const now = new Date().toISOString();
+      try {
+        const { rows } = await pool.query<UserRow>(
+          `INSERT INTO users (id, email, password_hash, role, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5) RETURNING *`,
+          [id, email, passwordHash, role, now],
+        );
+        return { ok: true, user: toUser(rows[0]) };
+      } catch (err) {
+        const e = err as { code?: string; constraint?: string };
+        if (e.code === "23505") return { ok: false, reason: e.constraint === "users_email" ? "email_taken" : "id_taken" };
+        throw err;
+      }
+    },
+
+    async findUserByEmail(email: string): Promise<UserRecord | null> {
+      const { rows } = await pool.query<UserRow>(`SELECT * FROM users WHERE email = $1`, [email]);
+      return rows[0] ? toRecord(rows[0]) : null;
+    },
+
+    async getUser(id: string): Promise<User | null> {
+      const { rows } = await pool.query<UserRow>(`SELECT * FROM users WHERE id = $1`, [id]);
+      return rows[0] ? toUser(rows[0]) : null;
+    },
+
+    async listUsers(limit = 200): Promise<User[]> {
+      const { rows } = await pool.query<UserRow>(`SELECT * FROM users ORDER BY created_at, email LIMIT $1`, [limit]);
+      return rows.map(toUser);
+    },
+
+    async countActiveAdmins(): Promise<number> {
+      const { rows } = await pool.query<{ c: string }>(`SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND disabled = 0`);
+      return Number(rows[0].c);
+    },
+
+    async setRole(id: string, role: Role): Promise<AdminChange> {
+      return changeAdmin(id, role === "member", async (client) => {
+        await client.query(`UPDATE users SET role = $2, updated_at = $3 WHERE id = $1`, [id, role, new Date().toISOString()]);
+      });
+    },
+
+    async setDisabled(id: string, disabled: boolean): Promise<AdminChange> {
+      return changeAdmin(id, disabled, async (client) => {
+        await client.query(`UPDATE users SET disabled = $2, updated_at = $3 WHERE id = $1`, [id, disabled ? 1 : 0, new Date().toISOString()]);
+        if (disabled) await client.query(`DELETE FROM sessions WHERE user_id = $1`, [id]);
+      });
+    },
+
+    async setPassword(id: string, passwordHash: string, keepTokenHash?: string): Promise<boolean> {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const res = await client.query(`UPDATE users SET password_hash = $2, failed_logins = 0, locked_until = NULL, updated_at = $3 WHERE id = $1`, [id, passwordHash, new Date().toISOString()]);
+        const changed = (res.rowCount ?? 0) > 0;
+        if (changed) await client.query(`DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, [id, keepTokenHash ?? ""]);
+        await client.query("COMMIT");
+        return changed;
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+
+    async recordLoginFailure(id: string, now: Date, policy: { maxFailures: number; lockMs: number }) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        // The row lock makes concurrent wrong guesses count one after another, so none is lost.
+        const { rows } = await client.query<{ failed_logins: number; locked_until: string | null }>(`SELECT failed_logins, locked_until FROM users WHERE id = $1 FOR UPDATE`, [id]);
+        if (!rows[0]) {
+          await client.query("COMMIT");
+          return { locked: false };
+        }
+        const next = nextFailureState({ failedLogins: rows[0].failed_logins, lockedUntil: rows[0].locked_until }, now, policy);
+        await client.query(`UPDATE users SET failed_logins = $2, locked_until = $3, updated_at = $4 WHERE id = $1`, [id, next.failedLogins, next.lockedUntil, now.toISOString()]);
+        await client.query("COMMIT");
+        return next.locked ? { locked: true, lockedUntil: next.lockedUntil ?? undefined } : { locked: false };
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+
+    async recordLoginSuccess(id: string, now: Date) {
+      await pool.query(`UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = $2, updated_at = $2 WHERE id = $1`, [id, now.toISOString()]);
+    },
+
+    async createSession({ tokenHash, userId, now, ttlMs, userAgent }: { tokenHash: string; userId: string; now: Date; ttlMs: number; userAgent?: string }) {
+      await pool.query(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at, user_agent) VALUES ($1, $2, $3, $4, $3, $5)`, [
+        tokenHash,
+        userId,
+        now.toISOString(),
+        addMs(now, ttlMs),
+        userAgent?.slice(0, 200) ?? null,
+      ]);
+    },
+
+    async getSession(tokenHash: string, now: Date): Promise<SessionInfo | null> {
+      const { rows } = await pool.query<UserRow & { s_created: string; s_expires: string; s_seen: string }>(
+        `SELECT u.*, s.created_at AS s_created, s.expires_at AS s_expires, s.last_seen_at AS s_seen
+         FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.disabled = 0`,
+        [tokenHash, now.toISOString()],
+      );
+      const row = rows[0];
+      return row ? { user: toUser(row), createdAt: row.s_created, expiresAt: row.s_expires, lastSeenAt: row.s_seen } : null;
+    },
+
+    async touchSession(tokenHash: string, now: Date, expiresAt: Date) {
+      await pool.query(`UPDATE sessions SET last_seen_at = $2, expires_at = $3 WHERE token_hash = $1`, [tokenHash, now.toISOString(), expiresAt.toISOString()]);
+    },
+
+    async deleteSession(tokenHash: string) {
+      await pool.query(`DELETE FROM sessions WHERE token_hash = $1`, [tokenHash]);
+    },
+
+    async purgeExpiredSessions(now: Date): Promise<number> {
+      const res = await pool.query(`DELETE FROM sessions WHERE expires_at <= $1`, [now.toISOString()]);
+      return res.rowCount ?? 0;
     },
 
     async close() {

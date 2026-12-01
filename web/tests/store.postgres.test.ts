@@ -10,9 +10,11 @@
 import crypto from "node:crypto";
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
+import { MIGRATIONS, migratePostgres, type Migration } from "@/lib/store/migrations";
 import { createPostgresStore } from "@/lib/store/postgres";
 import { EMPTY_CHARTS, UUID_A, makePlan } from "./fixtures";
 import { defineStoreContract } from "./store.contract";
+import { defineAccountsContract } from "./accounts.contract";
 import { defineWatchContract } from "./watch.contract";
 
 const URL = process.env.TEST_DATABASE_URL?.trim();
@@ -49,6 +51,7 @@ const make = async () => {
 if (URL) {
   defineStoreContract("postgres", make);
   defineWatchContract("postgres", make);
+  defineAccountsContract("postgres", make);
 }
 
 suite("postgres: several instances sharing one database", () => {
@@ -130,5 +133,68 @@ suite("postgres: several instances sharing one database", () => {
 
     await a.close();
     await b.close();
+  });
+});
+
+suite("postgres: migrations", () => {
+  const ids = async (pool: pg.Pool) => (await pool.query<{ id: number }>("SELECT id FROM schema_migrations ORDER BY id")).rows.map((r) => r.id);
+
+  it("builds a fresh database and records every migration once, even when several instances start together", async () => {
+    const { pool } = await freshSchema();
+    const opts = pool.options.options as string;
+    const pools = [pool, ...Array.from({ length: 5 }, () => new pg.Pool({ connectionString: URL, max: 2, options: opts }))];
+    const ran = await Promise.all(pools.map((p) => migratePostgres(p)));
+    expect(ran.flat().sort()).toEqual(MIGRATIONS.map((m) => m.id)); // each applied by exactly one of them
+    expect(await ids(pool)).toEqual(MIGRATIONS.map((m) => m.id));
+    expect(await migratePostgres(pool)).toEqual([]);
+    await Promise.all(pools.map((p) => p.end()));
+  });
+
+  it("adopts a database made before migrations existed, keeping its plans", async () => {
+    const { pool } = await freshSchema();
+    await pool.query(`CREATE TABLE plans (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, thread_id TEXT NOT NULL, company TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1, plan_json TEXT NOT NULL, charts_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    await pool.query(`INSERT INTO plans VALUES ('p1', 'owner-1', 't', 'KeptCo', 'g', 3, '{}', '{}', '2026-01-01', '2026-01-02')`);
+    const store = await createPostgresStore(pool);
+    expect((await pool.query("SELECT company, version FROM plans WHERE id = 'p1'")).rows[0]).toEqual({ company: "KeptCo", version: 3 });
+    expect(await ids(pool)).toEqual(MIGRATIONS.map((m) => m.id));
+    expect((await store.createUser({ id: "u1", email: "a@example.com", passwordHash: "h", role: "member" })).ok).toBe(true);
+    await store.close();
+  });
+
+  it("rolls a failed migration back and names it in the error", async () => {
+    const { pool } = await freshSchema();
+    await migratePostgres(pool);
+    const bad: Migration = {
+      id: MIGRATIONS.length + 1,
+      name: "a migration that fails half way",
+      sqlite: () => undefined,
+      postgres: "CREATE TABLE half_done (x INTEGER); SELECT * FROM table_that_does_not_exist;",
+    };
+    MIGRATIONS.push(bad);
+    try {
+      await expect(migratePostgres(pool)).rejects.toThrow(/Migration \d+ \(a migration that fails half way\) failed/);
+      expect((await pool.query("SELECT to_regclass('half_done') AS t")).rows[0].t).toBeNull(); // nothing half done is left
+      expect(await ids(pool)).toEqual(MIGRATIONS.slice(0, -1).map((m) => m.id));
+      bad.postgres = "CREATE TABLE half_done (x INTEGER);";
+      expect(await migratePostgres(pool)).toEqual([bad.id]);
+    } finally {
+      MIGRATIONS.pop();
+    }
+    await pool.end();
+  });
+
+  it("enforces one account per email, valid roles, and sessions that follow their user", async () => {
+    const { pool } = await freshSchema();
+    await migratePostgres(pool);
+    const add = (id: string, email: string, role = "member") =>
+      pool.query("INSERT INTO users (id, email, password_hash, role, created_at, updated_at) VALUES ($1, $2, 'h', $3, 'n', 'n')", [id, email, role]);
+    await add("u1", "a@example.com");
+    await expect(add("u2", "a@example.com")).rejects.toMatchObject({ code: "23505" });
+    await expect(add("u3", "b@example.com", "root")).rejects.toMatchObject({ code: "23514" });
+    await pool.query("INSERT INTO sessions VALUES ('t1', 'u1', 'n', 'n', 'n', NULL)");
+    await expect(pool.query("INSERT INTO sessions VALUES ('t2', 'ghost', 'n', 'n', 'n', NULL)")).rejects.toMatchObject({ code: "23503" });
+    await pool.query("DELETE FROM users WHERE id = 'u1'");
+    expect((await pool.query("SELECT COUNT(*)::int AS c FROM sessions")).rows[0].c).toBe(0);
+    await pool.end();
   });
 });

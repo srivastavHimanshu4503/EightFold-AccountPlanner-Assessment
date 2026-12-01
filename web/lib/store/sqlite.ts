@@ -3,65 +3,25 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
-import { MAX_WATCHES, WATCH_LEASE_MS, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type SetWatchResult, type Watch } from "./types";
+import { MAX_WATCHES, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
 import { addHours, shortError, toWatch, type WatchRow } from "./watch";
+import { addMs, nextFailureState, toRecord, toUser, type UserRow } from "./accounts";
+import { migrateSqlite } from "./migrations";
 
-/** Opens (and migrates) a plan database. Pass ":memory:" for a throwaway one. */
+/** Opens a database and brings its schema up to date (see migrations.ts). Pass ":memory:" for a throwaway one. */
 export function openSqlite(file: string): Database.Database {
   if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
   const conn = new Database(file);
   conn.pragma("journal_mode = WAL");
-  conn.exec(`
-    CREATE TABLE IF NOT EXISTS plans (
-      id          TEXT PRIMARY KEY,
-      thread_id   TEXT NOT NULL,
-      company     TEXT NOT NULL,
-      goal        TEXT NOT NULL DEFAULT '',
-      version     INTEGER NOT NULL DEFAULT 1,
-      plan_json   TEXT NOT NULL,
-      charts_json TEXT NOT NULL,
-      created_at  TEXT NOT NULL,
-      updated_at  TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS plans_updated ON plans (updated_at DESC);
-    CREATE INDEX IF NOT EXISTS plans_thread ON plans (thread_id);
-  `);
-  // Databases created before per-owner scoping have no owner column. Those legacy rows get a NULL
-  // owner, which matches no visitor, so they are hidden rather than exposed to everyone.
-  const cols = conn.prepare("PRAGMA table_info(plans)").all() as { name: string }[];
-  if (!cols.some((c) => c.name === "owner_id")) conn.exec("ALTER TABLE plans ADD COLUMN owner_id TEXT");
-  conn.exec("CREATE INDEX IF NOT EXISTS plans_owner ON plans (owner_id, updated_at DESC)");
-  // Earlier versions of a plan. A section update overwrites the plans row, so the row it replaces is kept here.
-  // Deleting a plan removes its history (ON DELETE CASCADE needs foreign keys switched on for this connection).
+  // Off by default in SQLite. The plan history, schedules and sessions are removed with their parent through it.
   conn.pragma("foreign_keys = ON");
-  conn.exec(`
-    CREATE TABLE IF NOT EXISTS plan_versions (
-      plan_id     TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-      version     INTEGER NOT NULL,
-      owner_id    TEXT NOT NULL,
-      plan_json   TEXT NOT NULL,
-      charts_json TEXT NOT NULL,
-      saved_at    TEXT NOT NULL,
-      PRIMARY KEY (plan_id, version)
-    );
-    -- Plans that are re-researched on a schedule. Removed together with the plan.
-    CREATE TABLE IF NOT EXISTS plan_watches (
-      plan_id      TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
-      owner_id     TEXT NOT NULL,
-      every_hours  INTEGER NOT NULL,
-      next_run_at  TEXT NOT NULL,
-      last_run_at  TEXT,
-      last_status  TEXT,
-      last_error   TEXT,
-      last_changes INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS plan_watches_due ON plan_watches (next_run_at);
-    CREATE INDEX IF NOT EXISTS plan_watches_owner ON plan_watches (owner_id);
-  `);
+  migrateSqlite(conn);
   return conn;
 }
-
 export function createSqliteStore(conn: Database.Database): PlanStore {
+  const otherActiveAdmins = (excludeId: string) =>
+    (conn.prepare(`SELECT COUNT(*) c FROM users WHERE role = 'admin' AND disabled = 0 AND id <> ?`).get(excludeId) as { c: number }).c;
+
   return {
     async savePlan(plan: AccountPlan, charts: ChartBundle, ownerId: string, sessionId: string) {
       if (!ownerId) throw new Error("savePlan requires an owner id.");
@@ -225,6 +185,114 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
            WHERE plan_id = ?`,
         )
         .run(now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok ? 1 : 0, result.changes ?? null, addHours(now, row.every_hours), planId);
+    },
+
+    // ── accounts and sessions ───────────────────────────────────────────────
+
+    async createUser({ id, email, passwordHash, role }: { id: string; email: string; passwordHash: string; role: Role }): Promise<CreateUserResult> {
+      const now = new Date().toISOString();
+      try {
+        conn.prepare(`INSERT INTO users (id, email, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`).run(id, email, passwordHash, role, now, now);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (/UNIQUE constraint failed: users\.email/.test(msg)) return { ok: false, reason: "email_taken" };
+        if (/UNIQUE constraint failed: users\.id/.test(msg)) return { ok: false, reason: "id_taken" };
+        throw err;
+      }
+      return { ok: true, user: toUser(conn.prepare(`SELECT * FROM users WHERE id = ?`).get(id) as UserRow) };
+    },
+
+    async findUserByEmail(email: string): Promise<UserRecord | null> {
+      const row = conn.prepare(`SELECT * FROM users WHERE email = ?`).get(email) as UserRow | undefined;
+      return row ? toRecord(row) : null;
+    },
+
+    async getUser(id: string): Promise<User | null> {
+      const row = conn.prepare(`SELECT * FROM users WHERE id = ?`).get(id) as UserRow | undefined;
+      return row ? toUser(row) : null;
+    },
+
+    async listUsers(limit = 200): Promise<User[]> {
+      return (conn.prepare(`SELECT * FROM users ORDER BY created_at, email LIMIT ?`).all(limit) as UserRow[]).map(toUser);
+    },
+
+    async countActiveAdmins(): Promise<number> {
+      return (conn.prepare(`SELECT COUNT(*) c FROM users WHERE role = 'admin' AND disabled = 0`).get() as { c: number }).c;
+    },
+
+    async setRole(id: string, role: Role): Promise<AdminChange> {
+      return conn.transaction((): AdminChange => {
+        const target = conn.prepare(`SELECT role, disabled FROM users WHERE id = ?`).get(id) as { role: string; disabled: number } | undefined;
+        if (!target) return "not_found";
+        if (role === "member" && target.role === "admin" && target.disabled === 0 && otherActiveAdmins(id) === 0) return "last_admin";
+        conn.prepare(`UPDATE users SET role = ?, updated_at = ? WHERE id = ?`).run(role, new Date().toISOString(), id);
+        return "ok";
+      })();
+    },
+
+    async setDisabled(id: string, disabled: boolean): Promise<AdminChange> {
+      return conn.transaction((): AdminChange => {
+        const target = conn.prepare(`SELECT role, disabled FROM users WHERE id = ?`).get(id) as { role: string; disabled: number } | undefined;
+        if (!target) return "not_found";
+        if (disabled && target.role === "admin" && target.disabled === 0 && otherActiveAdmins(id) === 0) return "last_admin";
+        conn.prepare(`UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?`).run(disabled ? 1 : 0, new Date().toISOString(), id);
+        if (disabled) conn.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(id);
+        return "ok";
+      })();
+    },
+
+    async setPassword(id: string, passwordHash: string, keepTokenHash?: string): Promise<boolean> {
+      return conn.transaction(() => {
+        const changed =
+          conn
+            .prepare(`UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL, updated_at = ? WHERE id = ?`)
+            .run(passwordHash, new Date().toISOString(), id).changes > 0;
+        if (changed) conn.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`).run(id, keepTokenHash ?? "");
+        return changed;
+      })();
+    },
+
+    async recordLoginFailure(id: string, now: Date, policy: { maxFailures: number; lockMs: number }) {
+      return conn.transaction(() => {
+        const row = conn.prepare(`SELECT failed_logins, locked_until FROM users WHERE id = ?`).get(id) as { failed_logins: number; locked_until: string | null } | undefined;
+        if (!row) return { locked: false };
+        const next = nextFailureState({ failedLogins: row.failed_logins, lockedUntil: row.locked_until }, now, policy);
+        conn.prepare(`UPDATE users SET failed_logins = ?, locked_until = ?, updated_at = ? WHERE id = ?`).run(next.failedLogins, next.lockedUntil, now.toISOString(), id);
+        return next.locked ? { locked: true, lockedUntil: next.lockedUntil ?? undefined } : { locked: false };
+      })();
+    },
+
+    async recordLoginSuccess(id: string, now: Date) {
+      conn.prepare(`UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?`).run(now.toISOString(), now.toISOString(), id);
+    },
+
+    async createSession({ tokenHash, userId, now, ttlMs, userAgent }: { tokenHash: string; userId: string; now: Date; ttlMs: number; userAgent?: string }) {
+      conn
+        .prepare(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at, user_agent) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(tokenHash, userId, now.toISOString(), addMs(now, ttlMs), now.toISOString(), userAgent?.slice(0, 200) ?? null);
+    },
+
+    async getSession(tokenHash: string, now: Date): Promise<SessionInfo | null> {
+      const row = conn
+        .prepare(
+          `SELECT u.*, s.created_at AS s_created, s.expires_at AS s_expires, s.last_seen_at AS s_seen
+           FROM sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
+        )
+        .get(tokenHash, now.toISOString()) as (UserRow & { s_created: string; s_expires: string; s_seen: string }) | undefined;
+      return row ? { user: toUser(row), createdAt: row.s_created, expiresAt: row.s_expires, lastSeenAt: row.s_seen } : null;
+    },
+
+    async touchSession(tokenHash: string, now: Date, expiresAt: Date) {
+      conn.prepare(`UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?`).run(now.toISOString(), expiresAt.toISOString(), tokenHash);
+    },
+
+    async deleteSession(tokenHash: string) {
+      conn.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(tokenHash);
+    },
+
+    async purgeExpiredSessions(now: Date): Promise<number> {
+      return conn.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).run(now.toISOString()).changes;
     },
 
     async close() {

@@ -20,6 +20,70 @@ export const MAX_WATCHES = 5;
 /** How long a claimed refresh may run before another scheduler call may pick it up again. */
 export const WATCH_LEASE_MS = 30 * 60 * 1000;
 
+export type Role = "admin" | "member";
+
+/** A person with an account. Never carries the password hash. */
+export interface User {
+  id: string;
+  email: string;
+  role: Role;
+  disabled: boolean;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+/** What sign-in needs: the user plus the hash and the lockout state. Stays inside the server. */
+export interface UserRecord extends User {
+  passwordHash: string;
+  failedLogins: number;
+  lockedUntil?: string;
+}
+
+export interface SessionInfo {
+  user: User;
+  createdAt: string;
+  expiresAt: string;
+  lastSeenAt: string;
+}
+
+export type AdminChange = "ok" | "not_found" | "last_admin";
+
+export type CreateUserResult = { ok: true; user: User } | { ok: false; reason: "email_taken" | "id_taken" };
+
+/** Accounts and sessions. Implemented by both databases and checked by the same contract tests. */
+export interface AccountStore {
+  /** Emails are compared case-insensitively: pass them lowercased. `id` is normally new, or the visitor's guest id. */
+  createUser(input: { id: string; email: string; passwordHash: string; role: Role }): Promise<CreateUserResult>;
+  findUserByEmail(email: string): Promise<UserRecord | null>;
+  getUser(id: string): Promise<User | null>;
+  listUsers(limit?: number): Promise<User[]>;
+  /** Enabled administrators. Used to stop the last one being removed. */
+  countActiveAdmins(): Promise<number>;
+  /**
+   * "last_admin": refused because it would leave no enabled administrator. Checked and applied atomically, so two
+   * administrators demoting each other at the same moment cannot both succeed.
+   */
+  setRole(id: string, role: Role): Promise<AdminChange>;
+  /** Disabling also ends every session of that user. Same last-administrator rule as `setRole`. */
+  setDisabled(id: string, disabled: boolean): Promise<AdminChange>;
+  /** Replaces the hash, clears the lockout, and ends every session except `keepTokenHash`. */
+  setPassword(id: string, passwordHash: string, keepTokenHash?: string): Promise<boolean>;
+  /**
+   * Counts a wrong password. At `maxFailures` in a row the account locks for `lockMs`. A failure after a lock has
+   * expired starts the count again. Atomic, so concurrent guesses cannot slip past the limit.
+   */
+  recordLoginFailure(id: string, now: Date, policy: { maxFailures: number; lockMs: number }): Promise<{ locked: boolean; lockedUntil?: string }>;
+  recordLoginSuccess(id: string, now: Date): Promise<void>;
+
+  createSession(input: { tokenHash: string; userId: string; now: Date; ttlMs: number; userAgent?: string }): Promise<void>;
+  /** The session and its user, only while the session has not expired and the account is enabled. */
+  getSession(tokenHash: string, now: Date): Promise<SessionInfo | null>;
+  /** Slides a session's expiry forward. */
+  touchSession(tokenHash: string, now: Date, expiresAt: Date): Promise<void>;
+  deleteSession(tokenHash: string): Promise<void>;
+  purgeExpiredSessions(now: Date): Promise<number>;
+}
+
 export interface PlanRow {
   id: string;
   threadId: string;
@@ -59,7 +123,7 @@ export interface PreviousPlan {
  *
  * Every method is scoped to an owner id. A plan that belongs to someone else behaves as if it does not exist.
  */
-export interface PlanStore {
+export interface PlanStore extends AccountStore {
   /** Inserts or updates a plan. A save with a higher version first keeps the version it replaces. Throws without an owner. */
   savePlan(plan: AccountPlan, charts: ChartBundle, ownerId: string, sessionId: string): Promise<void>;
   listPlans(ownerId: string, limit?: number): Promise<PlanRow[]>;

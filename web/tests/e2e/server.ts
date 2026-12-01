@@ -9,6 +9,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import pg from "pg";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 
@@ -31,6 +32,8 @@ async function freePort(): Promise<number> {
 }
 
 export interface RunningServer {
+  /** Set when the server runs on Postgres (E2E_DATABASE_URL): its own schema in that database. */
+  databaseUrl?: string;
   url: string;
   port: number;
   dataDir: string;
@@ -39,6 +42,8 @@ export interface RunningServer {
   stop(): Promise<void>;
   /** What the server printed to stderr, for diagnosing a failure. */
   logs(): string;
+  /** Stops it and deletes its data: the temporary directory and, on Postgres, its schema. */
+  cleanup(): Promise<void>;
 }
 
 export async function startServer(env: Record<string, string> = {}, opts: { dataDir?: string } = {}): Promise<RunningServer> {
@@ -46,6 +51,21 @@ export async function startServer(env: Record<string, string> = {}, opts: { data
     throw new Error("No production build found. Run `npm run build` first (or use `npm run test:e2e`, which builds).");
   }
   const dataDir = opts.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "planner-e2e-"));
+
+  // E2E_DATABASE_URL runs the same tests against Postgres. Each server gets its own schema, so they cannot see each other.
+  const base = process.env.E2E_DATABASE_URL?.trim();
+  let schema: string | undefined;
+  let databaseUrl: string | undefined;
+  if (base) {
+    schema = `e2e_${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const admin = new pg.Client({ connectionString: base });
+    await admin.connect();
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await admin.end();
+    const u = new URL(base);
+    u.searchParams.set("options", `-c search_path=${schema}`);
+    databaseUrl = u.toString();
+  }
   const port = await freePort();
   let child: ChildProcess | null = null;
   let stderr = "";
@@ -61,6 +81,7 @@ export async function startServer(env: Record<string, string> = {}, opts: { data
         NEXT_TELEMETRY_DISABLED: "1",
         DATA_DIR: dataDir,
         AUTH_SECRET: "e2e-signing-secret-0123456789abcdef",
+        ...(databaseUrl ? { DATABASE_URL: databaseUrl } : {}),
         ...env,
       },
       stdio: ["ignore", "ignore", "pipe"],
@@ -106,6 +127,16 @@ export async function startServer(env: Record<string, string> = {}, opts: { data
     },
     stop: halt,
     logs: () => stderr,
+    databaseUrl,
+    cleanup: async () => {
+      await halt();
+      removeDir(dataDir);
+      if (base && schema) {
+        const c = new pg.Client({ connectionString: base });
+        await c.connect();
+        await c.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).finally(() => c.end());
+      }
+    },
   };
 }
 

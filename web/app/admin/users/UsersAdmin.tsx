@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -37,6 +37,7 @@ export function UsersAdmin() {
   const [form, setForm] = useState({ email: "", password: "", role: "member" as "admin" | "member" });
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reset, setReset] = useState<{ user: Row; password: string; error: string | null; busy: boolean } | null>(null);
 
   const refresh = async () => setLoad(await loadUsers());
 
@@ -49,6 +50,17 @@ export function UsersAdmin() {
     setNotice(null);
     const res = await postJson(`/api/admin/users/${u.id}`, patch, "PATCH");
     if (!res.ok) setNotice(res.data.error ?? "Could not save that change.");
+    await refresh();
+  };
+
+  const submitReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reset || reset.busy) return;
+    setReset({ ...reset, busy: true, error: null });
+    const res = await postJson(`/api/admin/users/${reset.user.id}`, { newPassword: reset.password }, "PATCH");
+    if (!res.ok) return setReset({ ...reset, busy: false, error: res.data.error ?? "Could not reset the password." });
+    setNotice(`Password reset for ${reset.user.email}. They are signed out everywhere. Give them the new password; they can change it after signing in.`);
+    setReset(null);
     await refresh();
   };
 
@@ -121,9 +133,14 @@ export function UsersAdmin() {
                           <Badge tone={u.role === "admin" ? "primary" : "neutral"}>{u.role === "admin" ? "Administrator" : "Member"}</Badge>
                         </td>
                         <td className="px-4 py-3">{u.disabled ? <Badge tone="danger">Disabled</Badge> : <span className="text-ink-2">Active</span>}</td>
-                        <td className="px-4 py-3 tabular-nums text-ink-2">{when(u.lastLoginAt)}</td>
+                        <td className="whitespace-nowrap px-4 py-3 tabular-nums text-ink-2">{when(u.lastLoginAt)}</td>
                         <td className="px-4 py-3">
                           <div className="flex justify-end gap-2">
+                            {!self && (
+                              <Button size="sm" variant="secondary" onClick={() => setReset({ user: u, password: "", error: null, busy: false })} aria-label={`Reset password: ${u.email}`}>
+                                Reset password
+                              </Button>
+                            )}
                             <Button size="sm" variant="secondary" onClick={() => void change(u, { role: u.role === "admin" ? "member" : "admin" })} aria-label={`${u.role === "admin" ? "Make member" : "Make administrator"}: ${u.email}`}>
                               {u.role === "admin" ? "Make member" : "Make admin"}
                             </Button>
@@ -139,6 +156,38 @@ export function UsersAdmin() {
               </table>
             </div>
           </Card>
+
+          {reset && (
+            <Card className="p-5" role="region" aria-label={`Reset password for ${reset.user.email}`}>
+              <h2 className="text-sm font-semibold [overflow-wrap:anywhere]">Reset password for {reset.user.email}</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Choose a new password and pass it on. This signs them out everywhere and lifts any lockout. There is no email service here to send it.
+              </p>
+              <form onSubmit={submitReset} className="mt-4 flex flex-wrap items-start gap-3" noValidate>
+                <Field
+                  className="min-w-[16rem] flex-1"
+                  label="New password"
+                  type="text"
+                  autoComplete="off"
+                  required
+                  autoFocus
+                  value={reset.password}
+                  onChange={(e) => setReset({ ...reset, password: e.target.value })}
+                  maxLength={128}
+                  hint="At least 10 characters."
+                  error={reset.error}
+                />
+                <div className="flex gap-2 pt-[1.65rem]">
+                  <Button type="submit" variant="primary" loading={reset.busy} disabled={!reset.password}>
+                    Set password
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setReset(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
 
           <Card className="p-5">
             <h2 className="text-sm font-semibold">Add a user</h2>

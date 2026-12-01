@@ -63,7 +63,7 @@ People can use the app as a **guest** (the default) or with an **account** (emai
 | Research, chat, voice, exports, scheduling for **their own** plans | yes | yes | yes |
 | See or open anyone else's plans | no | no | no |
 | Change own password | n/a | yes | yes |
-| List users, add users, change roles, disable accounts | no | no | yes |
+| List users, add users, change roles, disable accounts, reset someone's password | no | no | yes |
 
 An administrator has no extra access to other people's plans: every plan query is scoped to its owner in the database layer. The rules live in one table, `lib/auth/policy.ts`, and every API route calls them through `lib/auth/guard.ts`. `tests/authorization.test.ts` checks every route against every kind of visitor and fails if a route is added without a decision.
 
@@ -76,7 +76,7 @@ An administrator has no extra access to other people's plans: every plan query i
 - The last enabled administrator cannot be demoted or disabled. The rule is applied atomically in the database, so two administrators cannot undo each other at the same moment.
 - State-changing requests carrying another site's `Origin` are rejected (`403`).
 
-**Not included, on purpose:** email verification, password reset and invitation emails (there is no mail service to send them; an administrator sets a first password, and a user can change theirs), account deletion, social or SSO sign-in, audit log. A forgotten password cannot be recovered in the app: an administrator has to replace the password hash in the database (`UPDATE users SET password_hash = ...`, using a hash from `hashPassword`), and there is no admin "reset password" button.
+**Not included, on purpose:** email verification, password reset and invitation emails (there is no mail service to send them; an administrator sets a first password, and a user can change theirs), account deletion, social or SSO sign-in, audit log. A forgotten password is recovered by an administrator: **Manage users, Reset password** sets a new one (the same rules as sign-up), signs that person out everywhere and lifts any lockout, and the administrator passes it on. An administrator cannot reset their own password this way (that would let a stolen session take the account over); they use Account, Change password, which asks for the current one. If the only administrator forgets theirs, replace `users.password_hash` in the database with a hash produced by `hashPassword` in `lib/auth/password.ts`.
 
 ## Database
 
@@ -186,10 +186,10 @@ TEST_DATABASE_URL=postgresql://... TEST_BACKEND=postgres npm test # runs the who
 
 - **Unit and contract tests** cover password hashing, validation, sessions, the authorization policy, store behaviour (the same contract file runs on SQLite and Postgres), migrations (including adopting an old database) and Postgres concurrency (two administrators demoting each other, parallel wrong passwords).
 - **Route tests** call the real handlers with a cookie-jar "browser" (`tests/browser.ts`): register, sign-in, lockout, sign-out, password change, admin API, and an **authorization matrix** that calls every route as a guest, member and administrator and compares with hand-written expectations. `tests/proxy.test.ts` covers the redirect and 401 gates.
-- **End-to-end tests** (`tests/e2e/`) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys.
+- **End-to-end tests** (`tests/e2e/`, 31 tests) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys. Set `E2E_DATABASE_URL=postgresql://...` to run the same tests with the server on Postgres (each server gets its own schema, dropped afterwards).
 - The agent graph tests run the real LangGraph agent with only model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. Tests strip real credentials from the environment and use a temporary data directory, so they never touch your plans or spend money.
 
-`.github/workflows/ci.yml` runs lint, types and coverage on SQLite, the whole suite on a Postgres service, and the build plus end-to-end tests.
+`.github/workflows/ci.yml` runs lint, types and coverage on SQLite, the whole suite on a Postgres service, and the build plus end-to-end tests on both SQLite and Postgres.
 ## Interface
 
 The look follows `design.md` (Crisp Slate & Cobalt Executive): a slim dark rail for saved plans, a white top bar, the Agent Thread on the left and the Analysis Canvas on the right. The design tokens are the CSS variables at the top of `app/globals.css`; components use aliases of them, so a colour is changed in one place.
@@ -262,11 +262,10 @@ Every plan value comes from a model or a scraped web page, so CSV cells that sta
 
 ## Known limits
 
-- No email verification, password reset or account deletion (see "Not included" under Accounts). Sign-up addresses are not confirmed.
+- No email verification, emailed password reset links or account deletion (see "Not included" under Accounts). Sign-up addresses are not confirmed. Password reset is done by an administrator.
 - Per-address rate limits for chat, sign-in and sign-up are in memory, so they apply per server instance. The per-account lockout is in the database and does hold across instances.
 - Signing in from another browser does not merge that browser's guest plans into an existing account. Only registering a new account adopts a guest's plans.
 - Deleting a plan does not delete the agent's stored conversation checkpoints for it.
-- The end-to-end tests run on SQLite only. Postgres is covered by the store contract tests and by running the whole route-level suite with `TEST_BACKEND=postgres`.
 
 - PDF export uses DejaVu, which has no CJK glyphs; those characters become `?`.
 - Voice input needs HTTPS or `http://localhost` (a browser rule) and a Groq key for Whisper.

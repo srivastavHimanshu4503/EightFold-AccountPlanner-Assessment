@@ -1,11 +1,11 @@
-﻿/**
+/**
  * Accounts, sessions and plan isolation against the real built server, over real HTTP with real cookies.
  * Guest mode is on (the default), and one administrator is configured through ADMIN_EMAILS.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { STRONG, clientFor, email, type Client } from "./client";
 import { guestIdOf, seedPlan } from "./seed";
-import { removeDir, startServer, type RunningServer } from "./server";
+import { startServer, type RunningServer } from "./server";
 
 const BOSS = email("boss");
 const PLAN_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -24,8 +24,7 @@ beforeAll(async () => {
   server = await startServer({ ADMIN_EMAILS: BOSS });
 });
 afterAll(async () => {
-  await server?.stop();
-  if (server) removeDir(server.dataDir);
+  await server?.cleanup();
 });
 
 describe("probes", () => {
@@ -151,7 +150,7 @@ describe("plans belong to their owner", () => {
   it("lets the owner list, open and export a plan in every format", async () => {
     const c = newClient();
     const { id } = await signUp(c);
-    await seedPlan(server.dataDir, id, { id: PLAN_A, company: "Acme" });
+    await seedPlan(server, id, { id: PLAN_A, company: "Acme" });
 
     const list = await c.get("/api/plans");
     expect(list.status).toBe(200);
@@ -186,7 +185,7 @@ describe("plans belong to their owner", () => {
     const bob = newClient();
     const a = await signUp(alice);
     await signUp(bob);
-    await seedPlan(server.dataDir, a.id, { id: PLAN_B, company: "Secret Co" });
+    await seedPlan(server, a.id, { id: PLAN_B, company: "Secret Co" });
 
     expect((await bob.get("/api/plans")).json.plans).toEqual([]);
     for (const path of [`/api/plans/${PLAN_B}`, `/api/export/${PLAN_B}?format=json`, `/api/plans/${PLAN_B}/changes`]) {
@@ -209,7 +208,7 @@ describe("plans belong to their owner", () => {
     const reg = await c.post("/api/auth/register", { email: email(), password: STRONG });
     expect(reg.json.user.id).toBe(guestIdOf(guestCookie)); // the account adopted the guest id
     const planId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-    await seedPlan(server.dataDir, reg.json.user.id, { id: planId, company: "Adopted Co" });
+    await seedPlan(server, reg.json.user.id, { id: planId, company: "Adopted Co" });
     expect((await c.get(`/api/plans/${planId}`)).status).toBe(200);
 
     await c.post("/api/auth/logout");
@@ -224,7 +223,7 @@ describe("plans belong to their owner", () => {
     await c.get("/api/plans");
     const guestId = guestIdOf(c.cookie("ap_uid")!);
     const planId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-    await seedPlan(server.dataDir, guestId, { id: planId, company: "Made As Guest" });
+    await seedPlan(server, guestId, { id: planId, company: "Made As Guest" });
     expect((await c.get("/api/plans")).json.plans).toHaveLength(1);
 
     await signUp(c);
@@ -238,7 +237,7 @@ describe("plans belong to their owner", () => {
     await one.get("/api/plans");
     await two.get("/api/plans");
     const planId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-    await seedPlan(server.dataDir, guestIdOf(one.cookie("ap_uid")!), { id: planId });
+    await seedPlan(server, guestIdOf(one.cookie("ap_uid")!), { id: planId });
     expect((await one.get(`/api/plans/${planId}`)).status).toBe(200);
     expect((await two.get(`/api/plans/${planId}`)).status).toBe(404);
   });
@@ -247,7 +246,7 @@ describe("plans belong to their owner", () => {
     const c = newClient();
     const { id } = await signUp(c);
     const planId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
-    await seedPlan(server.dataDir, id, { id: planId });
+    await seedPlan(server, id, { id: planId });
     expect((await c.del(`/api/plans/${planId}`)).status).toBe(200);
     expect((await c.get(`/api/plans/${planId}`)).status).toBe(404);
   });
@@ -258,7 +257,7 @@ describe("cross-site requests", () => {
     const c = newClient();
     const { address, id } = await signUp(c);
     const planId = "99999999-9999-4999-8999-999999999999";
-    await seedPlan(server.dataDir, id, { id: planId });
+    await seedPlan(server, id, { id: planId });
 
     const evil = "https://evil.example";
     expect((await c.del(`/api/plans/${planId}`, { origin: evil })).status).toBe(403);
@@ -313,6 +312,28 @@ describe("administration", () => {
     expect((await newClient().post("/api/auth/login", { email: address, password: STRONG })).status).toBe(200);
   });
 
+  it("recovers a forgotten, locked-out password: the administrator sets a new one and the old sessions die", async () => {
+    const boss = newClient();
+    await boss.post("/api/auth/login", { email: BOSS, password: STRONG });
+    const victim = newClient();
+    const { address, id } = await signUp(victim);
+    for (let i = 0; i < 5; i++) await newClient().post("/api/auth/login", { email: address, password: `forgotten attempt ${i}` });
+    expect((await newClient().post("/api/auth/login", { email: address, password: STRONG })).status).toBe(429);
+
+    const next = "a replacement passphrase 99";
+    expect((await boss.patch(`/api/admin/users/${id}`, { newPassword: "short" })).status).toBe(400);
+    const ok = await boss.patch(`/api/admin/users/${id}`, { newPassword: next });
+    expect(ok.status, ok.text).toBe(200);
+    expect(ok.text).not.toContain(next);
+
+    expect((await victim.get("/api/auth/me")).json.user).toBeNull(); // the old session is gone
+    expect((await newClient().post("/api/auth/login", { email: address, password: STRONG })).status).toBe(401);
+    expect((await newClient().post("/api/auth/login", { email: address, password: next })).status).toBe(200);
+
+    const meId = (await boss.get("/api/auth/me")).json.user.id as string;
+    expect((await boss.patch(`/api/admin/users/${meId}`, { newPassword: next })).status).toBe(400); // not your own
+    expect((await newClient().patch(`/api/admin/users/${id}`, { newPassword: next })).status).toBe(401); // not signed in
+  });
   it("refuses to demote or disable the last administrator", async () => {
     const boss = newClient();
     await boss.post("/api/auth/login", { email: BOSS, password: STRONG });
@@ -332,7 +353,7 @@ describe("a restart", () => {
     const c = newClient();
     const { address, id } = await signUp(c);
     const planId = "12121212-1212-4121-8121-121212121212";
-    await seedPlan(server.dataDir, id, { id: planId, company: "Durable Co" });
+    await seedPlan(server, id, { id: planId, company: "Durable Co" });
 
     await server.restart();
 

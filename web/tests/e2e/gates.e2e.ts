@@ -1,10 +1,10 @@
-﻿/**
+/**
  * The access gates in front of the app (proxy.ts), against the real built server:
  * REQUIRE_ACCOUNT (no guest mode), ALLOW_REGISTRATION=false, ACCESS_PASSWORD, and the two stacked.
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { STRONG, clientFor, email } from "./client";
-import { removeDir, startServer, type RunningServer } from "./server";
+import { startServer, type RunningServer } from "./server";
 
 const servers: RunningServer[] = [];
 /** The server may answer with a relative Location; resolve it so the path and query can be read. */
@@ -15,10 +15,7 @@ async function boot(env: Record<string, string>) {
   return s;
 }
 afterAll(async () => {
-  for (const s of servers) {
-    await s.stop();
-    removeDir(s.dataDir);
-  }
+  for (const s of servers) await s.cleanup();
 });
 
 describe("REQUIRE_ACCOUNT=true", () => {

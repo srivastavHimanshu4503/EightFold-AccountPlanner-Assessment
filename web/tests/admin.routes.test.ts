@@ -190,3 +190,75 @@ describe("changing an account", () => {
     expect(after!.passwordHash).toMatch(/^scrypt\$/);
   });
 });
+
+describe("resetting someone's password (how a forgotten one is recovered)", () => {
+  const NEW = "a brand new passphrase 2026";
+
+  it("sets the new password, ends every session of that person, and the old password stops working", async () => {
+    const admin = await account(freshEmail("boss"), true);
+    const member = await account();
+    const second = browser();
+    await second.call(login, "/api/auth/login", { body: { email: member.email, password: STRONG } });
+
+    const r = await patch(admin.b, member.id, { newPassword: NEW });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(JSON.stringify(r.body)).not.toMatch(/hash|scrypt|passphrase/i); // never echoes the password back
+
+    expect((await member.b.call(me, "/api/auth/me")).body!.user).toBeNull();
+    expect((await second.call(me, "/api/auth/me")).body!.user).toBeNull();
+    expect((await browser().call(login, "/api/auth/login", { body: { email: member.email, password: STRONG } })).status).toBe(401);
+    expect((await browser().call(login, "/api/auth/login", { body: { email: member.email, password: NEW } })).status).toBe(200);
+  });
+
+  it("also unlocks a locked account, so it can be used to help someone who was locked out", async () => {
+    const admin = await account(freshEmail("boss"), true);
+    const member = await account();
+    for (let i = 0; i < 5; i++) await browser().call(login, "/api/auth/login", { body: { email: member.email, password: `wrong guess number ${i}` } });
+    expect((await browser().call(login, "/api/auth/login", { body: { email: member.email, password: STRONG } })).status).toBe(429);
+
+    expect((await patch(admin.b, member.id, { newPassword: NEW })).status).toBe(200);
+    expect((await browser().call(login, "/api/auth/login", { body: { email: member.email, password: NEW } })).status).toBe(200);
+  });
+
+  it("applies the same password rules as sign-up, and a rejected request changes nothing else", async () => {
+    const admin = await account(freshEmail("boss"), true);
+    const member = await account();
+    for (const bad of ["short", "x".repeat(129), "password123", member.email]) {
+      const r = await patch(admin.b, member.id, { newPassword: bad, role: "admin", disabled: true });
+      expect(r.status, bad).toBe(400);
+    }
+    const after = await (await planStore()).getUser(member.id);
+    expect(after).toMatchObject({ role: "member", disabled: false });
+    expect((await member.b.call(me, "/api/auth/me")).body!.user).not.toBeNull(); // still signed in
+    expect((await browser().call(login, "/api/auth/login", { body: { email: member.email, password: STRONG } })).status).toBe(200);
+  });
+
+  it("refuses to reset the administrator's own password: that needs the current one", async () => {
+    const admin = await account(freshEmail("boss"), true);
+    const r = await patch(admin.b, admin.id, { newPassword: NEW });
+    expect(r.status).toBe(400);
+    expect(r.body!.error).toMatch(/Account page/i);
+    expect((await browser().call(login, "/api/auth/login", { body: { email: admin.email, password: STRONG } })).status).toBe(200);
+  });
+
+  it("answers 404 for an account that does not exist", async () => {
+    const admin = await account(freshEmail("boss"), true);
+    expect((await patch(admin.b, "60000000-0000-4000-8000-000000000998", { newPassword: NEW })).status).toBe(404);
+  });
+
+  it("is not available to members", async () => {
+    const victim = await account();
+    const member = await account();
+    expect((await patch(member.b, victim.id, { newPassword: NEW })).status).toBe(403);
+    expect((await browser().call(login, "/api/auth/login", { body: { email: victim.email, password: STRONG } })).status).toBe(200);
+  });
+
+  it("can be combined with other changes in one request", async () => {
+    const admin = await account(freshEmail("boss"), true);
+    const member = await account();
+    const r = await patch(admin.b, member.id, { newPassword: NEW, role: "admin" });
+    expect(r.status).toBe(200);
+    expect(r.body!.user).toMatchObject({ role: "admin" });
+    expect((await browser().call(login, "/api/auth/login", { body: { email: member.email, password: NEW } })).status).toBe(200);
+  });
+});

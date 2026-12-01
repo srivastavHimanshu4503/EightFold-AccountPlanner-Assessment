@@ -38,6 +38,15 @@ export const NODE_LABEL: Record<NodeId, string> = {
   reply: "Reply",
 };
 
+export interface Health {
+  access?: { required: boolean };
+  storage?: { backend: "sqlite" | "postgres"; reachable?: boolean; error?: string };
+  schedule?: { available: boolean };
+  search?: { order: string[]; providers: Record<string, { configured: boolean; tripped: boolean; reason?: string }> };
+  providers: { id: string; role: string; configured: boolean; model: string; tripped: boolean; lastError?: string }[];
+  routing: { fast: { provider: string; model: string } | null; deep: { provider: string; model: string } | null };
+}
+
 export const PROVIDER_LABEL: Record<string, string> = {
   gemini: "Gemini",
   nvidia: "DeepSeek · NVIDIA",

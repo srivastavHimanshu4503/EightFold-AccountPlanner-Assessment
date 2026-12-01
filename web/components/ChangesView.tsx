@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { ArrowRight, ExternalLink, Minus, Plus } from "lucide-react";
 import type { ItemDelta, PlanDiff, UpdatedItem } from "@/lib/diff";
-import { Badge, Card, levelTone } from "./ui";
+import { Badge, Panel, levelTone } from "./ui";
 
 export interface ChangesResponse {
   previous: { kind: "version" | "company"; version: number; savedAt: string; company: string } | null;
@@ -82,13 +82,13 @@ const hasItems = (d: ItemDelta) => d.added.length + d.removed.length + d.updated
 
 function Section({ title, badge, children }: { title: string; badge?: ReactNode; children: ReactNode }) {
   return (
-    <Card className="space-y-3 p-4">
+    <Panel className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <h4 className="text-sm font-semibold">{title}</h4>
         {badge}
       </div>
       {children}
-    </Card>
+    </Panel>
   );
 }
 
@@ -103,7 +103,7 @@ export function ChangesView({ data }: { data: ChangesResponse }) {
 
   return (
     <div className="space-y-4">
-      <Card className="space-y-1 p-4">
+      <div className="space-y-1">
         <h3 className="text-base font-semibold">What changed</h3>
         <p className="text-sm text-muted-foreground">
           {against}
@@ -128,7 +128,7 @@ export function ChangesView({ data }: { data: ChangesResponse }) {
             )}
           </>
         )}
-      </Card>
+      </div>
 
       {diff.goal && (
         <Section title="Goal">

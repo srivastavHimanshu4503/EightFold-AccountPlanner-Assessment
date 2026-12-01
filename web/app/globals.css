@@ -1,51 +1,68 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:is(.dark *));
-
+/*
+ * Design tokens: Crisp Slate & Cobalt Executive. The first block is the specification in design.md, verbatim.
+ * The semantic names below it (--card, --primary, ...) are what components use, and alias those tokens, so a colour
+ * is changed in exactly one place.
+ */
 :root {
-  --background: #f6f7fb;
-  --foreground: #161a2e;
-  --card: #ffffff;
-  --card-foreground: #161a2e;
-  --muted: #eceef6;
-  --muted-foreground: #5b6178;
-  --border: #dfe2ee;
-  --primary: #3f3fd1;
-  --primary-foreground: #ffffff;
-  --accent: #eaeaff;
-  --accent-foreground: #2a2a9a;
-  --success: #0a8f4d;
-  --warning: #b97a00;
-  --danger: #c0392b;
-  --chart-1: #4f46e5;
-  --chart-2: #0ea5e9;
-  --chart-3: #f59e0b;
-  --chart-4: #10b981;
-  --chart-5: #ec4899;
-  --grid: #e3e6f2;
-}
+  /* Surfaces */
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-surface-subtle: #F1F5F9;
+  --bg-sidebar: #0F172A;
+  --bg-sidebar-active: #1E293B;
 
-.dark {
-  --background: #0d1020;
-  --foreground: #e9ecf8;
-  --card: #151a2e;
-  --card-foreground: #e9ecf8;
-  --muted: #1c2238;
-  --muted-foreground: #9aa1bd;
-  --border: #272e4a;
-  --primary: #7c83ff;
-  --primary-foreground: #0d1020;
-  --accent: #232a52;
-  --accent-foreground: #cfd3ff;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --danger: #f87171;
-  --chart-1: #818cf8;
-  --chart-2: #38bdf8;
-  --chart-3: #fbbf24;
-  --chart-4: #34d399;
-  --chart-5: #f472b6;
-  --grid: #232a46;
+  /* Borders & Elevation */
+  --border-default: #E2E8F0;
+  --border-subtle: #F1F5F9;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.08);
+
+  /* Typography */
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --text-sidebar: #CBD5E1;
+  --text-sidebar-muted: #94A3B8;
+
+  /* Brand & Semantic Accents */
+  --brand-cobalt: #2563EB;
+  --brand-cobalt-hover: #1D4ED8;
+  --brand-cobalt-tint: #EFF6FF;
+  --edge-text: #047857;
+  --edge-bg: #D1FAE5;
+  --negative-text: #B91C1C;
+
+  /* Radii & Layout */
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-pill: 9999px;
+  --sidebar-width: 216px;
+
+  /* Aliases used by components */
+  --background: var(--bg-canvas);
+  --foreground: var(--text-primary);
+  --card: var(--bg-surface);
+  --card-foreground: var(--text-primary);
+  --muted: var(--bg-surface-subtle);
+  --muted-foreground: var(--text-muted);
+  --border: var(--border-default);
+  --primary: var(--brand-cobalt);
+  --primary-foreground: #FFFFFF;
+  --accent: var(--brand-cobalt-tint);
+  --accent-foreground: var(--brand-cobalt-hover);
+  --success: var(--edge-text);
+  --warning: #B45309;
+  --danger: var(--negative-text);
+
+  /* Chart series: cobalt first, then slate and restrained companions. */
+  --chart-1: #2563EB;
+  --chart-2: #475569;
+  --chart-3: #0E7490;
+  --chart-4: #94A3B8;
+  --chart-5: #B45309;
+  --grid: #E2E8F0;
 }
 
 @theme inline {
@@ -63,26 +80,52 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
+  --color-ink-2: var(--text-secondary);
+  --color-sidebar: var(--bg-sidebar);
+  --color-sidebar-active: var(--bg-sidebar-active);
+  --color-sidebar-text: var(--text-sidebar);
+  --color-sidebar-muted: var(--text-sidebar-muted);
+  --color-cobalt-hover: var(--brand-cobalt-hover);
+  --color-edge: var(--edge-text);
+  --color-edge-bg: var(--edge-bg);
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-mono), ui-monospace, monospace;
+  --shadow-surface: var(--shadow-card);
+  --shadow-pop: var(--shadow-popover);
 }
-
 html {
   color-scheme: light;
-}
-html.dark {
-  color-scheme: dark;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
-* {
-  border-color: var(--border);
+/* Browser surfaces that would otherwise keep their defaults. */
+::selection {
+  background: #BFDBFE;
+  color: var(--text-primary);
+}
+input, textarea {
+  caret-color: var(--brand-cobalt);
+}
+/* In the base layer so utility classes (outline-none, border-primary, border-transparent) can override them. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--brand-cobalt);
+    outline-offset: 2px;
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
 }
 
 /* Slim scrollbars that follow the theme. */

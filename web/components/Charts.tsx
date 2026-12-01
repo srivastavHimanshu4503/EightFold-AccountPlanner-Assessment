@@ -23,14 +23,14 @@ import {
 } from "recharts";
 import { BarChart3, Info } from "lucide-react";
 import type { ChartBundle, Level } from "@/lib/schemas";
-import { Badge, Card, cn, levelTone } from "./ui";
+import { Badge, Panel, cn, levelTone } from "./ui";
 
 const subscribe = () => () => undefined;
 /** True only in the browser. Recharts needs real dimensions, so charts render after hydration. */
 const useIsClient = () => useSyncExternalStore(subscribe, () => true, () => false);
 
 const SERIES = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
-const LEVEL_COLOR: Record<Level, string> = { HIGH: "var(--success)", MEDIUM: "var(--warning)", LOW: "var(--danger)" };
+const LEVEL_COLOR: Record<Level, string> = { HIGH: "var(--chart-1)", MEDIUM: "var(--chart-4)", LOW: "var(--danger)" };
 const KIND_COLOR: Record<string, string> = {
   filing: "var(--chart-4)",
   news: "var(--chart-1)",
@@ -41,7 +41,7 @@ const KIND_COLOR: Record<string, string> = {
 
 const axis = { stroke: "var(--muted-foreground)", fontSize: 11, tickLine: false, axisLine: false } as const;
 const tooltipStyle = {
-  contentStyle: { background: "var(--card)", border: "1px solid var(--border)", borderRadius: 10, fontSize: 12, color: "var(--card-foreground)" },
+  contentStyle: { background: "var(--card)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12, color: "var(--card-foreground)" },
   labelStyle: { color: "var(--muted-foreground)" },
   itemStyle: { color: "var(--card-foreground)" },
 };
@@ -54,13 +54,13 @@ const compact = (n: number, cur = "") => {
 
 function ChartCard({ title, subtitle, children, className }: { title: string; subtitle?: string; children: ReactNode; className?: string }) {
   return (
-    <Card className={cn("flex flex-col gap-3 p-4", className)}>
+    <Panel className={cn("flex flex-col gap-3", className)}>
       <div>
         <h3 className="text-sm font-semibold">{title}</h3>
         {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
       </div>
       <div className="min-h-0 flex-1">{children}</div>
-    </Card>
+    </Panel>
   );
 }
 
@@ -88,17 +88,11 @@ export function PriceChart({ data }: { data: NonNullable<ChartBundle["priceHisto
     >
       <Box>
         <AreaChart data={data.points} margin={{ left: 0, right: 8, top: 8 }}>
-          <defs>
-            <linearGradient id="px" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.35} />
-              <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0} />
-            </linearGradient>
-          </defs>
           <CartesianGrid stroke="var(--grid)" vertical={false} />
           <XAxis dataKey="date" {...axis} minTickGap={36} />
           <YAxis {...axis} width={44} domain={["auto", "auto"]} tickFormatter={(v: number) => String(Math.round(v))} />
           <Tooltip {...tooltipStyle} formatter={(v) => [`${Number(v).toFixed(2)} ${data.currency}`, "Close"]} />
-          <Area type="monotone" dataKey="close" stroke="var(--chart-1)" strokeWidth={2} fill="url(#px)" />
+          <Area type="monotone" dataKey="close" stroke="var(--chart-1)" strokeWidth={2} fill="var(--chart-1)" fillOpacity={0.08} />
         </AreaChart>
       </Box>
     </ChartCard>
@@ -129,7 +123,7 @@ export function RadarCard({ data, title = "Competitive strength", note = "Relati
   return (
     <ChartCard title={title} subtitle={note}>
       <Box h={300}>
-        <RadarChart data={rows} outerRadius="72%">
+        <RadarChart data={rows} outerRadius="62%" margin={{ left: 36, right: 36, top: 8, bottom: 8 }}>
           <PolarGrid stroke="var(--grid)" />
           <PolarAngleAxis dataKey="dim" tick={{ fill: "var(--muted-foreground)", fontSize: 11 }} />
           <PolarRadiusAxis domain={[0, 10]} tick={false} axisLine={false} />
@@ -235,7 +229,7 @@ export function ChartsView({ charts }: { charts: ChartBundle }) {
   return (
     <div className="space-y-4">
       {charts.notes.length > 0 && (
-        <div className="flex gap-2 rounded-lg border bg-muted/50 p-3 text-xs text-muted-foreground">
+        <div className="flex gap-2 rounded-lg bg-muted p-3 text-xs text-ink-2">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
           <ul className="space-y-0.5">
             {charts.notes.map((n) => (

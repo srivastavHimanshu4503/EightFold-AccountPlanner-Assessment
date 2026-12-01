@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Lock, Workflow } from "lucide-react";
+import { Lock } from "lucide-react";
+import { Mark } from "@/components/Sidebar";
 import { Button, Card } from "@/components/ui";
 
 /** Only same-site relative paths are allowed, so a crafted ?next= cannot bounce users to another site. */
@@ -55,11 +56,9 @@ export function LoginForm() {
   return (
     <Card className="w-full max-w-sm space-y-5 p-6">
       <div className="flex items-center gap-3">
-        <div className="grid size-10 place-items-center rounded-xl bg-primary text-primary-foreground" aria-hidden>
-          <Workflow className="size-5" />
-        </div>
+        <Mark className="size-8" />
         <div>
-          <h1 className="text-base font-semibold">Account Planner</h1>
+          <h1 className="text-base font-bold tracking-[-0.01em]">Account Planner</h1>
           <p className="text-xs text-muted-foreground">This workspace is password protected.</p>
         </div>
       </div>

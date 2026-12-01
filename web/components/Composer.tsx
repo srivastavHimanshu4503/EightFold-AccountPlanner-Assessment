@@ -10,11 +10,14 @@ export function Composer({
   onSend,
   onStop,
   voiceEnabled,
+  hasPlan,
 }: {
   busy: boolean;
   onSend: (text: string, voice?: boolean) => void;
   onStop: () => void;
   voiceEnabled: boolean;
+  /** Once a plan is open the box is for follow-ups and refinements. */
+  hasPlan: boolean;
 }) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -24,13 +27,20 @@ export function Composer({
   const recording = voice.state === "recording";
   const transcribing = voice.state === "transcribing";
 
-  // Auto-grow up to ~6 lines.
+  // Auto-grow up to ~6 lines. Also re-measure when the box is resized or the placeholder changes, since a long
+  // placeholder wraps differently at different widths.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
-  }, [text]);
+    const fit = () => {
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text, hasPlan, recording]);
 
   const submit = () => {
     const t = text.trim();
@@ -49,9 +59,9 @@ export function Composer({
           </button>
         </div>
       )}
-      <div className={cn("flex items-end gap-2 rounded-2xl border bg-card p-2 shadow-sm transition-shadow focus-within:ring-2 focus-within:ring-primary/40", recording && "ring-2 ring-danger/50")}>
+      <div className={cn("flex items-end gap-2 rounded-xl border bg-card p-3 shadow-surface transition-colors focus-within:border-primary", recording && "border-danger")}>
         {recording ? (
-          <div className="flex min-h-9 flex-1 items-center gap-3 px-3 text-sm" role="status" aria-live="polite">
+          <div className="flex min-h-9 flex-1 items-center gap-3 px-1 text-sm" role="status" aria-live="polite">
             <span className="pulse-dot size-2.5 rounded-full bg-danger" aria-hidden />
             <span>Listening… click the square to finish</span>
             <span className="ml-auto h-1.5 w-24 overflow-hidden rounded-full bg-muted" aria-hidden>
@@ -71,10 +81,10 @@ export function Composer({
               }
             }}
             maxLength={2000}
-            placeholder={transcribing ? "Transcribing…" : "Research a company, compare two, or ask a follow-up"}
+            placeholder={transcribing ? "Transcribing…" : hasPlan ? "Ask a follow-up or refine the research…" : "Research a company, compare two, or ask a question"}
             aria-label="Message"
             disabled={transcribing}
-            className="max-h-[150px] min-h-9 flex-1 resize-none bg-transparent px-3 py-2 text-sm outline-none placeholder:text-muted-foreground"
+            className="max-h-[150px] min-h-9 flex-1 resize-none bg-transparent px-1 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
         )}
 

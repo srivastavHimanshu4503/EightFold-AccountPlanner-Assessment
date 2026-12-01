@@ -1,7 +1,9 @@
 "use client";
 
-import { CalendarClock, History, Plus, Trash2 } from "lucide-react";
-import { Button, cn } from "./ui";
+import { LogOut, Plus, Trash2 } from "lucide-react";
+import { SystemStatus } from "./SystemStatus";
+import { cn } from "./ui";
+import type { Health } from "./types";
 
 export interface PlanRow {
   id: string;
@@ -24,6 +26,16 @@ function ago(iso: string): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
+/** The product mark: two flat squares. No gradient, no glow. */
+export function Mark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={cn("size-6 shrink-0", className)} aria-hidden>
+      <rect x="2" y="9" width="13" height="13" rx="3" fill="#475569" />
+      <rect x="9" y="2" width="13" height="13" rx="3" fill="#2563EB" />
+    </svg>
+  );
+}
+
 export function Sidebar({
   plans,
   activeId,
@@ -31,6 +43,7 @@ export function Sidebar({
   onDelete,
   onNew,
   disabled,
+  health,
 }: {
   plans: PlanRow[];
   activeId?: string;
@@ -38,56 +51,81 @@ export function Sidebar({
   onDelete: (p: PlanRow) => void;
   onNew: () => void;
   disabled: boolean;
+  health: Health | null;
 }) {
   return (
-    <nav aria-label="Saved plans" className="flex h-full flex-col gap-3 p-3">
-      <Button variant="primary" onClick={onNew} disabled={disabled} className="w-full">
-        <Plus className="size-4" /> New research
-      </Button>
-      <div className="flex items-center gap-2 px-1 pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        <History className="size-3.5" aria-hidden /> Saved plans
-      </div>
-      <ul className="-mx-1 flex-1 space-y-0.5 overflow-y-auto px-1">
-        {plans.length === 0 && <li className="px-2 py-3 text-sm text-muted-foreground">Plans you generate are saved here.</li>}
-        {plans.map((p) => (
-          <li key={p.id} className="group relative">
-            <button
-              type="button"
-              onClick={() => onOpen(p)}
-              disabled={disabled}
-              aria-current={p.id === activeId ? "true" : undefined}
-              className={cn(
-                "w-full rounded-lg px-2.5 py-2 pr-9 text-left transition-colors hover:bg-muted disabled:opacity-60",
-                p.id === activeId && "bg-accent text-accent-foreground hover:bg-accent",
-              )}
-            >
-              <span className="block truncate text-sm font-medium">{p.company}</span>
-              <span className="block truncate text-xs text-muted-foreground">{p.goal}</span>
-              <span className="block text-[11px] text-muted-foreground">
-                v{p.version} · {ago(p.updatedAt)}
-              </span>
-              {p.watch && (
-                <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <CalendarClock className="size-3 shrink-0" aria-hidden />
-                  <span className="truncate">
-                    Re-researched {EVERY[p.watch.everyHours] ?? `every ${p.watch.everyHours} h`}
-                    {p.watch.lastStatus === "failed" ? " · last check failed" : p.watch.lastChanges ? ` · ${p.watch.lastChanges} new` : ""}
+    <nav aria-label="Saved plans" className="flex h-full flex-col justify-between bg-sidebar p-4 text-sidebar-text">
+      <div className="flex min-h-0 flex-1 flex-col gap-4">
+        <div className="flex items-center gap-2.5 px-1 pt-1">
+          <Mark />
+          <span className="text-[15px] font-semibold tracking-[-0.01em] text-white">Account Planner</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onNew}
+          disabled={disabled}
+          className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-primary text-sm font-medium text-white transition-colors hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Plus className="size-4" aria-hidden /> New research
+        </button>
+
+        <h2 className="px-1 pt-1 text-[11px] font-medium uppercase tracking-wider text-sidebar-muted">Saved plans</h2>
+        <ul className="-mx-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1">
+          {plans.length === 0 && <li className="px-2 py-2 text-[13px] leading-snug text-sidebar-muted">Plans you generate are saved here.</li>}
+          {plans.map((p) => {
+            const meta = [`v${p.version}`, ago(p.updatedAt), p.watch ? (EVERY[p.watch.everyHours] ?? `every ${p.watch.everyHours} h`) : null].filter(Boolean).join(" · ");
+            return (
+              <li key={p.id} className="group relative">
+                <button
+                  type="button"
+                  onClick={() => onOpen(p)}
+                  disabled={disabled}
+                  aria-current={p.id === activeId ? "true" : undefined}
+                  title={p.goal}
+                  className={cn(
+                    "w-full rounded-lg px-2.5 py-2 pr-9 text-left transition-colors hover:bg-sidebar-active/60 disabled:opacity-60",
+                    p.id === activeId ? "bg-sidebar-active text-white" : "text-sidebar-text",
+                  )}
+                >
+                  <span className="block truncate text-[13.5px] font-medium">{p.company}</span>
+                  <span className="block truncate text-[11px] text-sidebar-muted">
+                    {meta}
+                    {p.watch?.lastStatus === "failed" && <span className="text-[#FBBF24]"> · check failed</span>}
+                    {p.watch?.lastStatus !== "failed" && p.watch?.lastChanges ? <span className="text-sidebar-text"> · {p.watch.lastChanges} new</span> : null}
                   </span>
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => onDelete(p)}
-              disabled={disabled}
-              aria-label={`Delete plan for ${p.company}`}
-              className="absolute right-1.5 top-2 rounded-md p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
-            >
-              <Trash2 className="size-3.5" />
-            </button>
-          </li>
-        ))}
-      </ul>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDelete(p)}
+                  disabled={disabled}
+                  aria-label={`Delete plan for ${p.company}`}
+                  className="absolute right-1.5 top-2 rounded-md p-1.5 text-sidebar-muted opacity-0 transition-opacity hover:bg-sidebar-active hover:text-[#FCA5A5] focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      <div className="mt-3 flex items-center gap-1 border-t border-sidebar-active pt-3">
+        <SystemStatus health={health} />
+        {health?.access?.required && (
+          <button
+            type="button"
+            onClick={() => {
+              void fetch("/api/logout", { method: "POST" }).finally(() => window.location.replace("/login"));
+            }}
+            title="Sign out"
+            aria-label="Sign out"
+            className="grid size-9 place-items-center rounded-lg text-sidebar-muted transition-colors hover:bg-sidebar-active hover:text-sidebar-text"
+          >
+            <LogOut className="size-4.5" aria-hidden />
+          </button>
+        )}
+      </div>
     </nav>
   );
 }

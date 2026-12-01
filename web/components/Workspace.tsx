@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { GitCompare, MessageSquare, PanelRight, Search, Sparkles, X } from "lucide-react";
+import { ChevronDown, Menu, X } from "lucide-react";
 import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
 import { streamChat } from "@/lib/client/sse";
 import { Chat } from "./Chat";
 import { Composer } from "./Composer";
-import { Header, type Health } from "./Header";
 import { ResultsPanel, type Tab } from "./ResultsPanel";
-import { Sidebar, type PlanRow } from "./Sidebar";
-import { cn } from "./ui";
-import type { ChatMessage, RunTrace } from "./types";
+import { runSummary, type StepsMode } from "./RunTraceView";
+import { Mark, Sidebar, type PlanRow } from "./Sidebar";
+import { TopBar } from "./TopBar";
+import { Card, cn } from "./ui";
+import type { ChatMessage, Health, RunTrace } from "./types";
 
 // ── Persistence (browser only) ──────────────────────────────────────────────
 
@@ -38,11 +39,10 @@ function blankDraft(company: string, goal: string): AccountPlan {
 }
 
 const STARTERS = [
-  { icon: Search, title: "Research a company", text: "Research Microsoft. I'm selling an AI-powered cybersecurity platform to their enterprise customers" },
-  { icon: GitCompare, title: "Compare two accounts", text: "Compare Adobe vs Salesforce" },
-  { icon: Sparkles, title: "Research a private company", text: "Research Stripe, I'm pitching our fraud detection API" },
+  { title: "Research a company", text: "Research Microsoft. I'm selling an AI-powered cybersecurity platform to their enterprise customers" },
+  { title: "Compare two accounts", text: "Compare Adobe vs Salesforce" },
+  { title: "Research a private company", text: "Research Stripe, I'm pitching our fraud detection API" },
 ];
-
 // ── Component ───────────────────────────────────────────────────────────────
 
 export function Workspace() {
@@ -65,6 +65,7 @@ function Inner() {
   const [mobileView, setMobileView] = useState<"chat" | "results">("chat");
   const [running, setRunning] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const [stepsMode, setStepsMode] = useState<StepsMode>("auto");
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -116,6 +117,7 @@ function Inner() {
           if (!d) return;
           setPlan(d.plan);
           setCharts(d.charts);
+          setMobileView("results"); // on a phone the saved report comes first
         })
         .catch(() => undefined);
     }
@@ -257,95 +259,131 @@ function Inner() {
   const noProvider = health ? health.providers.every((p) => !p.configured) : false;
   const hasResults = !!plan || !!comparison;
 
+  const lastRun = [...messages].reverse().find((m): m is Extract<ChatMessage, { role: "assistant" }> => m.role === "assistant" && !!m.run)?.run;
+  const summary = lastRun ? runSummary(lastRun) : null;
+  const stepsShown = stepsMode === "open" || (stepsMode === "auto" && running);
+
+  const sidebar = <Sidebar plans={plans} activeId={plan?.id} onOpen={openPlan} onDelete={removePlan} onNew={startNew} disabled={running} health={health} />;
+
   return (
-    <div className="flex h-dvh flex-col">
-      <Header health={health} onMenu={() => setDrawer(true)} />
+    <div className="flex h-dvh bg-background">
+      {/* Navigation rail: fixed on desktop, a drawer below 1024px */}
+      <aside className="hidden w-[216px] shrink-0 lg:block">{sidebar}</aside>
+      {drawer && (
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Saved plans">
+          <button type="button" className="absolute inset-0 bg-[#0F172A]/60" onClick={() => setDrawer(false)} aria-label="Close menu" />
+          <aside className="absolute inset-y-0 left-0 w-[260px] max-w-[85vw]">
+            {sidebar}
+            <button type="button" onClick={() => setDrawer(false)} aria-label="Close" className="absolute right-2 top-3 rounded-md p-1.5 text-sidebar-muted hover:bg-sidebar-active hover:text-white">
+              <X className="size-4" />
+            </button>
+          </aside>
+        </div>
+      )}
 
-      {/* Mobile / tablet: switch between chat and results */}
-      <div className="flex shrink-0 border-b bg-card/60 lg:hidden" role="tablist" aria-label="View">
-        {(
-          [
-            ["chat", "Chat", MessageSquare],
-            ["results", "Results", PanelRight],
-          ] as const
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            role="tab"
-            type="button"
-            aria-selected={mobileView === id}
-            onClick={() => setMobileView(id)}
-            className={cn("flex flex-1 items-center justify-center gap-2 border-b-2 py-2.5 text-sm font-medium", mobileView === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground")}
-          >
-            <Icon className="size-4" aria-hidden />
-            {label}
-            {id === "results" && hasResults && <span className="size-1.5 rounded-full bg-primary" aria-label="has content" />}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Below 1024px the rail becomes a 56px dark bar */}
+        <div className="flex h-14 shrink-0 items-center gap-3 bg-sidebar px-3 lg:hidden">
+          <button type="button" onClick={() => setDrawer(true)} aria-label="Open saved plans" className="grid size-9 place-items-center rounded-lg text-sidebar-text hover:bg-sidebar-active">
+            <Menu className="size-5" />
           </button>
-        ))}
-      </div>
+          <Mark />
+          <span className="text-[15px] font-semibold tracking-[-0.01em] text-white">Account Planner</span>
+        </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(340px,440px)_1fr] xl:grid-cols-[250px_minmax(360px,460px)_1fr]">
-        {/* Saved plans: static on xl, drawer below */}
-        <aside className="hidden border-r bg-card/40 xl:block">
-          <Sidebar plans={plans} activeId={plan?.id} onOpen={openPlan} onDelete={removePlan} onNew={startNew} disabled={running} />
-        </aside>
-        {drawer && (
-          <div className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="Saved plans">
-            <button type="button" className="absolute inset-0 bg-black/50" onClick={() => setDrawer(false)} aria-label="Close menu" />
-            <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] border-r bg-card shadow-xl">
-              <button type="button" onClick={() => setDrawer(false)} aria-label="Close" className="absolute right-2 top-2 rounded-md p-1.5 text-muted-foreground hover:bg-muted">
-                <X className="size-4" />
-              </button>
-              <Sidebar plans={plans} activeId={plan?.id} onOpen={openPlan} onDelete={removePlan} onNew={startNew} disabled={running} />
-            </aside>
-          </div>
-        )}
+        <TopBar plan={plan} draft={draft} draftStage={draftStage} health={health} busy={running} />
 
-        {/* Chat */}
-        <section aria-label="Chat" className={cn("min-h-0 flex-col border-r", mobileView === "chat" ? "flex" : "hidden lg:flex")}>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {messages.length === 0 ? (
-              <div className="space-y-5 p-5">
-                <div>
-                  <h2 className="text-lg font-semibold">What account are we researching?</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">Name a company and your sales goal. The agent plans its research, runs web search and market data in parallel, then checks its own plan.</p>
-                </div>
-                {noProvider && (
-                  <p role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
-                    No AI provider is configured. Add GROQ_API_KEY, GOOGLE_API_KEY or NVIDIA_API_KEY to web/.env.local and restart the server.
-                  </p>
-                )}
-                <div className="grid gap-2">
-                  {STARTERS.map((s) => (
+        {/* Below 1024px: one panel at a time. The report comes first once there is one. */}
+        <div className="flex shrink-0 border-b bg-card lg:hidden" role="tablist" aria-label="View">
+          {(
+            [
+              ["results", "Analysis"],
+              ["chat", "Agent Thread"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              type="button"
+              aria-selected={mobileView === id}
+              onClick={() => setMobileView(id)}
+              className={cn("flex flex-1 items-center justify-center gap-2 border-b-2 py-3 text-sm font-medium", mobileView === id ? "border-primary text-primary" : "border-transparent text-muted-foreground")}
+            >
+              {label}
+              {id === "results" && hasResults && mobileView !== "results" && <span className="size-1.5 rounded-full bg-primary" aria-label="has content" />}
+              {id === "chat" && running && mobileView !== "chat" && <span className="pulse-dot size-1.5 rounded-full bg-primary" aria-label="agent is working" />}
+            </button>
+          ))}
+        </div>
+
+        <main className="grid min-h-0 flex-1 grid-cols-1 gap-5 p-3 sm:p-5 lg:grid-cols-12">
+          {/* Agent thread and the follow-up composer */}
+          <section aria-label="Agent Thread" className={cn("min-h-0 flex-col gap-4 lg:col-span-5 xl:col-span-4", mobileView === "chat" ? "flex" : "hidden lg:flex")}>
+            <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4">
+                <h2 className="text-sm font-semibold">Agent Thread</h2>
+                <div className="flex min-w-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
+                  {summary && (
+                    <span className="truncate">
+                      {summary.steps} step{summary.steps === 1 ? "" : "s"}
+                      {summary.seconds ? ` · ${summary.seconds}s` : ""}
+                      {summary.providers.length ? ` · ${summary.providers.join(" + ")}` : ""}
+                    </span>
+                  )}
+                  {summary && (
                     <button
-                      key={s.title}
                       type="button"
-                      onClick={() => void send(s.text)}
-                      disabled={running}
-                      className="flex items-start gap-3 rounded-xl border bg-card p-3 text-left transition-colors hover:border-primary/50 hover:bg-accent/50 disabled:opacity-60"
+                      onClick={() => setStepsMode(stepsShown ? "closed" : "open")}
+                      aria-label={stepsShown ? "Hide run steps" : "Show run steps"}
+                      title={stepsShown ? "Hide run steps" : "Show run steps"}
+                      className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-muted"
                     >
-                      <s.icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
-                      <span>
-                        <span className="block text-sm font-medium">{s.title}</span>
-                        <span className="block text-xs text-muted-foreground">{s.text}</span>
-                      </span>
+                      <ChevronDown className={cn("size-4 transition-transform", stepsShown && "rotate-180")} aria-hidden />
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
-            ) : (
-              <Chat messages={messages} running={running} />
-            )}
-          </div>
-          <div className="shrink-0 border-t bg-background/80 p-3">
-            <Composer busy={running} onSend={send} onStop={stop} voiceEnabled={voiceEnabled} />
-          </div>
-        </section>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {messages.length === 0 ? (
+                  <div className="space-y-5">
+                    <div>
+                      <h3 className="text-base font-bold tracking-[-0.01em]">What account are we researching?</h3>
+                      <p className="mt-1 text-sm leading-relaxed text-ink-2">Name a company and your sales goal. The agent plans its research, runs web search and market data in parallel, then checks its own plan.</p>
+                    </div>
+                    {noProvider && (
+                      <p role="alert" className="rounded-lg border border-warning/30 bg-[#FFFBEB] px-3 py-2 text-xs text-[#78350F]">
+                        No AI provider is configured. Add GROQ_API_KEY, GOOGLE_API_KEY or NVIDIA_API_KEY to web/.env.local and restart the server.
+                      </p>
+                    )}
+                    <ul className="space-y-2">
+                      {STARTERS.map((s) => (
+                        <li key={s.title}>
+                          <button
+                            type="button"
+                            onClick={() => void send(s.text)}
+                            disabled={running}
+                            className="block w-full rounded-lg border bg-card p-3 text-left transition-colors hover:border-primary hover:bg-accent disabled:opacity-60"
+                          >
+                            <span className="block text-sm font-medium">{s.title}</span>
+                            <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground">{s.text}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <Chat messages={messages} running={running} stepsMode={stepsMode} />
+                )}
+              </div>
+            </Card>
+            <Composer busy={running} onSend={send} onStop={stop} voiceEnabled={voiceEnabled} hasPlan={hasResults} />
+          </section>
 
-        {/* Results */}
-        <section aria-label="Results" className={cn("min-h-0 min-w-0 bg-background", mobileView === "results" ? "block" : "hidden lg:block")}>
-          <ResultsPanel plan={plan} draft={draft} draftStage={draftStage} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} onWatchChange={() => void refreshPlans()} />
-        </section>
+          {/* Analysis canvas */}
+          <section aria-label="Analysis Canvas" className={cn("min-h-0 min-w-0 lg:col-span-7 xl:col-span-8", mobileView === "results" ? "block" : "hidden lg:block")}>
+            <ResultsPanel plan={plan} draft={draft} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} onWatchChange={() => void refreshPlans()} />
+          </section>
+        </main>
       </div>
     </div>
   );

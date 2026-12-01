@@ -22,7 +22,7 @@ export function CitedText({ text, sources }: { text: string; sources: Source[] }
             rel="noreferrer noopener"
             title={`${src.title} (${src.domain})`}
             aria-label={`Source ${src.id}: ${src.title}`}
-            className="mx-px inline-block -translate-y-px rounded bg-accent px-1 align-baseline text-[10px] font-semibold leading-4 text-accent-foreground no-underline hover:bg-primary hover:text-primary-foreground"
+            className="mx-px inline-block -translate-y-px rounded bg-accent min-w-4 px-1 text-center align-baseline text-[11px] font-semibold leading-4 text-accent-foreground no-underline hover:bg-primary hover:text-primary-foreground"
           >
             {src.id}
           </a>

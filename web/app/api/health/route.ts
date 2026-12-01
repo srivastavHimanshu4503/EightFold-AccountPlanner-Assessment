@@ -60,6 +60,7 @@ export async function GET(req: Request) {
   return json({
     access: { required: accessRequired() },
     storage: await storageStatus(probe),
+    schedule: { available: !!env.cronSecret },
     providers,
     routing: { fast: plannedProvider("fast"), deep: plannedProvider("deep") },
     search: {

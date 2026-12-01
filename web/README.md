@@ -141,11 +141,25 @@ npm test          # 370+ tests, about 5 seconds, no network or API keys needed (
 
 The suite runs the real LangGraph agent (routing, parallel research, synthesis, critic and refine, follow-up tools, compare) with only the model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. It also covers the cookie and password gate, owner scoping in SQLite, the SSRF guard, schema tolerance for messy model output, and PDF/PowerPoint/Markdown export with hostile text. Tests use a temporary data directory and strip real credentials from the environment, so they never touch your plans or spend money.
 
+## Interface
+
+The look follows `design.md` (Crisp Slate & Cobalt Executive): a slim dark rail for saved plans, a white top bar, the Agent Thread on the left and the Analysis Canvas on the right. The design tokens are the CSS variables at the top of `app/globals.css`; components use aliases of them, so a colour is changed in one place.
+
+- **One Export menu** holds PDF, Slides, Markdown, CSV and JSON. It exports the saved plan, so it is disabled until there is one.
+- **The model menu (`Groq ▾`) is a status menu.** Routing between Gemini, DeepSeek on NVIDIA and Groq is automatic, with fallback, so it shows which provider wrote the open plan, each provider's state, and where fast and deep tasks are going now. It does not switch providers.
+- **System status** (gear at the bottom of the rail) shows the web search providers in order, storage, whether scheduled re-research is on, and the password gate. Sign out appears next to it when the gate is on.
+- **Run steps** are shown while the agent works and hidden afterwards. The chevron in the Agent Thread header shows or hides them.
+- **Comparisons** show key metrics with an Edge pill on the leading side and a Diff column (relative for money, percentage points for percentages), then a text comparison. Wide canvases show tables; narrow ones, including phones, show stacked cards.
+- **Below 1024px** the rail becomes a drawer behind a 56px top bar, and an Analysis | Agent Thread switch replaces the two columns.
+- The interface is light only. The design system defines one palette and no dark one.
+
 ## Project layout
 
 ```
 app/                 pages and API routes (chat, plans, export, transcribe, health)
-components/          React UI (workspace, chat, plan, charts, compare)
+components/          React UI (workspace, thread, plan, charts, compare, menus)
+design.md            the design system the UI follows (tokens, layout, anti-slop rules)
+PRODUCT.md           what the product is for and who uses it
 lib/agent/           LangGraph state, nodes, tools, graph
 lib/llm/             multi-provider model layer with fallback and circuit breaker
 lib/tools/           search, hardened page reader, Yahoo Finance

@@ -11,21 +11,12 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f6f7fb" },
-    { media: "(prefers-color-scheme: dark)", color: "#0d1020" },
-  ],
+  themeColor: "#0F172A",
 };
-
-// Runs before first paint so the page never flashes the wrong theme.
-const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('ap.theme');var d=t?t==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.classList.toggle('dark',d)}catch(e){}})()`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${inter.variable} ${mono.variable} h-full`} suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
-      </head>
+    <html lang="en" className={`${inter.variable} ${mono.variable} h-full`}>
       <body className="h-full">{children}</body>
     </html>
   );

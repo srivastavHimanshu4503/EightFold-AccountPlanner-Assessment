@@ -295,6 +295,23 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
       return conn.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).run(now.toISOString()).changes;
     },
 
+    async getProfile(ownerId: string) {
+      const row = conn.prepare(`SELECT profile_json, updated_at FROM seller_profiles WHERE owner_id = ?`).get(ownerId) as { profile_json: string; updated_at: string } | undefined;
+      return row ? { profile: JSON.parse(row.profile_json), updatedAt: row.updated_at } : null;
+    },
+
+    async saveProfile(ownerId: string, profile, now = new Date()) {
+      if (!ownerId) throw new Error("A profile needs an owner.");
+      conn
+        .prepare(`INSERT INTO seller_profiles (owner_id, profile_json, updated_at) VALUES (?, ?, ?)
+                  ON CONFLICT (owner_id) DO UPDATE SET profile_json = excluded.profile_json, updated_at = excluded.updated_at`)
+        .run(ownerId, JSON.stringify(profile), now.toISOString());
+    },
+
+    async deleteProfile(ownerId: string) {
+      return conn.prepare(`DELETE FROM seller_profiles WHERE owner_id = ?`).run(ownerId).changes > 0;
+    },
+
     async close() {
       conn.close();
     },

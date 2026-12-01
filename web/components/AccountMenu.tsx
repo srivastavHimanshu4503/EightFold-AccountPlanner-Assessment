@@ -27,6 +27,9 @@ export function AccountMenu({ me }: { me: Me | null }) {
                 </p>
                 <p className="text-xs text-muted-foreground">{user.role === "admin" ? "Administrator" : "Member"}</p>
               </div>
+              <Link href="/profile" className="block rounded-md px-2 py-2 hover:bg-muted" onClick={close}>
+                What you sell
+              </Link>
               <Link href="/account" className="block rounded-md px-2 py-2 hover:bg-muted" onClick={close}>
                 Account settings
               </Link>
@@ -45,6 +48,9 @@ export function AccountMenu({ me }: { me: Me | null }) {
                 <p className="font-medium">Guest</p>
                 <p className="text-xs leading-snug text-muted-foreground">Your plans stay in this browser. An account keeps them, and works on any device.</p>
               </div>
+              <Link href="/profile" className="block rounded-md px-2 py-2 hover:bg-muted" onClick={close}>
+                What you sell
+              </Link>
               <Link href="/signin" className="block rounded-md px-2 py-2 font-medium text-primary hover:bg-muted" onClick={close}>
                 Sign in
               </Link>

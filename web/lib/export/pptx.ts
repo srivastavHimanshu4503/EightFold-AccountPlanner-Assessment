@@ -123,6 +123,16 @@ export async function planToPptx(plan: AccountPlan, charts: ChartBundle): Promis
     s7.addText(clip(a, 200), { x: 1.3, y: y - 0.05, w: 11.4, h: 0.75, fontSize: 15, color: "1F2937", valign: "middle" });
   });
 
+  // 7b. Outreach: only when the plan has it (plans made before it existed do not).
+  if (plan.contacts?.length || plan.discovery_questions?.length) {
+    const so = pptx.addSlide();
+    header(so, plan.fit_score === undefined ? "Outreach" : `Outreach (fit ${plan.fit_score}/10)`);
+    so.addText("Who to contact", { x: 0.5, y: 1.1, w: 6, h: 0.4, fontSize: 15, bold: true, color: ACCENT });
+    addBullets(so, (plan.contacts ?? []).slice(0, 5), { x: 0.5, y: 1.55, w: 6, h: 5.2, size: 12 });
+    so.addText("Discovery questions", { x: 6.9, y: 1.1, w: 6, h: 0.4, fontSize: 15, bold: true, color: ACCENT });
+    addBullets(so, (plan.discovery_questions ?? []).slice(0, 6), { x: 6.9, y: 1.55, w: 5.9, h: 5.2, size: 12 });
+  }
+
   // 8. Confidence + sources
   const s8 = pptx.addSlide();
   header(s8, "Data confidence and sources");

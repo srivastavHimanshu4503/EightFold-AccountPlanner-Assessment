@@ -252,6 +252,26 @@ describe("plans belong to their owner", () => {
   });
 });
 
+describe("what you sell", () => {
+  it("keeps each account's product profile private, and survives sign-out and sign-in", async () => {
+    const alice = newClient();
+    const { address } = await signUp(alice);
+    const saved = await alice.put("/api/profile", { company: "Sift", product: "A fraud detection API for marketplaces", competitors: ["Riskified"] });
+    expect(saved.status, saved.text).toBe(200);
+
+    const bob = newClient();
+    await signUp(bob);
+    expect((await bob.get("/api/profile")).json.profile).toBeNull();
+    expect((await bob.put("/api/profile", { product: "x" })).status).toBe(400);
+
+    await alice.post("/api/auth/logout");
+    expect((await alice.get("/api/profile")).json.profile).toBeNull(); // a signed-out browser is a new guest
+    await alice.post("/api/auth/login", { email: address, password: STRONG });
+    expect((await alice.get("/api/profile")).json.profile).toMatchObject({ company: "Sift", competitors: ["Riskified"] });
+    expect((await alice.request("/api/profile", { method: "PUT", body: { product: "Something else entirely" }, origin: "https://evil.example" })).status).toBe(403);
+  });
+});
+
 describe("cross-site requests", () => {
   it("blocks state-changing calls that carry another site's Origin, and changes nothing", async () => {
     const c = newClient();

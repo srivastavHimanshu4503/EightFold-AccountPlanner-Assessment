@@ -16,8 +16,19 @@ export const SECTION_KEYS = [
   "pain_points",
   "value_proposition",
   "action_plan",
+  // The outreach layer: what to do with the research. Shown on its own tab, written in the same pass.
+  "fit_assessment",
+  "contacts",
+  "discovery_questions",
+  "outreach_email",
+  "call_opener",
+  "objections",
 ] as const;
 export type SectionKey = (typeof SECTION_KEYS)[number];
+
+/** The sections on the Outreach tab. "outreach" as a section update rewrites all of them. */
+export const OUTREACH_KEYS = ["fit_assessment", "contacts", "discovery_questions", "outreach_email", "call_opener", "objections"] as const satisfies readonly SectionKey[];
+export const isOutreachKey = (k: string): boolean => (OUTREACH_KEYS as readonly string[]).includes(k);
 
 export const SECTION_TITLES: Record<SectionKey, string> = {
   company_overview: "Company overview",
@@ -29,6 +40,12 @@ export const SECTION_TITLES: Record<SectionKey, string> = {
   pain_points: "Pain points",
   value_proposition: "Value proposition",
   action_plan: "Action plan",
+  fit_assessment: "Fit",
+  contacts: "Who to contact",
+  discovery_questions: "Discovery questions",
+  outreach_email: "First email",
+  call_opener: "Call opener",
+  objections: "Objections and answers",
 };
 
 export const SCORE_DIMENSIONS = [
@@ -143,6 +160,14 @@ export const PlanDraftSchema = z
     pain_points: looseStringList,
     value_proposition: looseString,
     action_plan: looseStringList,
+    fit_assessment: looseString,
+    /** 0-10: how well the seller's product fits this account. */
+    fit_score: score,
+    contacts: looseStringList,
+    discovery_questions: looseStringList,
+    outreach_email: looseString,
+    call_opener: looseString,
+    objections: looseStringList,
     company_scores: ScoresSchema,
     confidence: z.record(z.string(), ConfidenceSchema),
     citations: z.record(z.string(), citationList),
@@ -205,6 +230,8 @@ export interface AccountPlan extends PlanDraft {
   sources: Source[];
   updatedAt: string;
   models: Record<string, string>;
+  /** The seller profile the plan was written against ("Sift: fraud detection API"). Absent: written for the goal only. */
+  tailoredTo?: string;
 }
 
 // ── Financial data & charts ─────────────────────────────────────────────────

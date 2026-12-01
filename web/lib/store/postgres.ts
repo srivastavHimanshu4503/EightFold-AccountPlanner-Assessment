@@ -361,6 +361,24 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
       return res.rowCount ?? 0;
     },
 
+    async getProfile(ownerId: string) {
+      const { rows } = await pool.query<{ profile_json: string; updated_at: string }>(`SELECT profile_json, updated_at FROM seller_profiles WHERE owner_id = $1`, [ownerId]);
+      return rows[0] ? { profile: JSON.parse(rows[0].profile_json), updatedAt: rows[0].updated_at } : null;
+    },
+
+    async saveProfile(ownerId: string, profile, now = new Date()) {
+      if (!ownerId) throw new Error("A profile needs an owner.");
+      await pool.query(
+        `INSERT INTO seller_profiles (owner_id, profile_json, updated_at) VALUES ($1, $2, $3)
+         ON CONFLICT (owner_id) DO UPDATE SET profile_json = EXCLUDED.profile_json, updated_at = EXCLUDED.updated_at`,
+        [ownerId, JSON.stringify(profile), now.toISOString()],
+      );
+    },
+
+    async deleteProfile(ownerId: string) {
+      return ((await pool.query(`DELETE FROM seller_profiles WHERE owner_id = $1`, [ownerId])).rowCount ?? 0) > 0;
+    },
+
     async close() {
       await pool.end();
     },

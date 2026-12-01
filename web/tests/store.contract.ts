@@ -186,4 +186,62 @@ export function defineStoreContract(label: string, make: () => Promise<StoreHand
       expect(prev.plan.company_overview).toBe("Own v1.");
     });
   });
+
+  describe(`${label}: seller profiles belong to their owner`, () => {
+    let h: StoreHandle;
+    let s: PlanStore;
+    beforeEach(async () => {
+      h = await make();
+      s = h.store;
+    });
+    afterEach(() => h.cleanup());
+
+    const profile = (over: Record<string, unknown> = {}) => ({
+      company: "Sift",
+      product: "A fraud detection API for online payments",
+      idealCustomer: "Marketplaces with over $100M GMV",
+      problems: ["Chargebacks", "Account takeover"],
+      differentiators: ["Real-time scoring"],
+      competitors: ["Riskified", "Forter"],
+      proof: ["Cut chargebacks 40% at a travel marketplace"],
+      ...over,
+    });
+
+    it("has none until one is saved, then reads back exactly what was saved", async () => {
+      expect(await s.getProfile("alice")).toBeNull();
+      await s.saveProfile("alice", profile(), new Date("2026-12-01T10:00:00Z"));
+      expect(await s.getProfile("alice")).toEqual({ profile: profile(), updatedAt: "2026-12-01T10:00:00.000Z" });
+    });
+
+    it("keeps one profile per owner: a second save replaces the first", async () => {
+      await s.saveProfile("alice", profile());
+      await s.saveProfile("alice", profile({ product: "Identity verification for banks", competitors: [] }), new Date("2026-12-02T00:00:00Z"));
+      const got = await s.getProfile("alice");
+      expect(got?.profile.product).toBe("Identity verification for banks");
+      expect(got?.profile.competitors).toEqual([]);
+      expect(got?.updatedAt).toBe("2026-12-02T00:00:00.000Z");
+    });
+
+    it("never shows one owner's profile to another, and deletes only the owner's own", async () => {
+      await s.saveProfile("alice", profile());
+      await s.saveProfile("bob", profile({ company: "BobCo" }));
+      expect((await s.getProfile("bob"))?.profile.company).toBe("BobCo");
+      expect(await s.getProfile("mallory")).toBeNull();
+      expect(await s.deleteProfile("mallory")).toBe(false);
+      expect(await s.deleteProfile("alice")).toBe(true);
+      expect(await s.getProfile("alice")).toBeNull();
+      expect((await s.getProfile("bob"))?.profile.company).toBe("BobCo");
+      expect(await s.deleteProfile("alice")).toBe(false);
+    });
+
+    it("stores hostile text as data", async () => {
+      const evil = "x'); DROP TABLE seller_profiles; --";
+      await s.saveProfile("alice", profile({ product: evil }));
+      expect((await s.getProfile("alice"))?.profile.product).toBe(evil);
+    });
+
+    it("refuses a profile with no owner", async () => {
+      await expect(s.saveProfile("", profile())).rejects.toThrow(/owner/);
+    });
+  });
 }

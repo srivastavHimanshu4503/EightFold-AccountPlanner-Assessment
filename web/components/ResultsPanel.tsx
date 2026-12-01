@@ -5,12 +5,13 @@ import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
 import { ChartsView } from "./Charts";
 import { ChangesView, type ChangesResponse } from "./ChangesView";
 import { CompareView } from "./CompareView";
+import { OutreachView } from "./OutreachView";
 import { PlanView } from "./PlanView";
 import { WatchControl } from "./WatchControl";
 import { Card, cn } from "./ui";
 import { PROVIDER_LABEL } from "./types";
 
-export type Tab = "plan" | "charts" | "compare" | "changes";
+export type Tab = "plan" | "outreach" | "charts" | "compare" | "changes";
 
 function Empty() {
   return (
@@ -22,6 +23,7 @@ function Empty() {
         </p>
         <ul className="space-y-1 text-sm text-muted-foreground">
           <li>Nine plan sections, each with a confidence rating and sources</li>
+          <li>Outreach: fit, who to contact, discovery questions, a first email and a call opener</li>
           <li>Price, revenue, competitor and source charts</li>
           <li>Export to PDF, slides, Markdown, CSV or JSON</li>
         </ul>
@@ -41,6 +43,7 @@ export function ResultsPanel({
   busy,
   onRefresh,
   onWatchChange,
+  hasProfile = null,
 }: {
   plan: AccountPlan | null;
   draft: AccountPlan | null;
@@ -52,6 +55,8 @@ export function ResultsPanel({
   onRefresh: (text: string) => void;
   /** Called after the re-research schedule of the open plan changed, so the plan list can be reloaded. */
   onWatchChange?: () => void;
+  /** Whether this visitor has described what they sell (null while unknown). */
+  hasProfile?: boolean | null;
 }) {
   // What changed since the previous version. Results are stored with the plan they belong to, so a stale
   // answer is never shown for another plan and no state has to be reset when the plan changes.
@@ -103,6 +108,7 @@ export function ResultsPanel({
 
   const tabs: { id: Tab; label: string; show: boolean; count?: number }[] = [
     { id: "plan", label: "Plan", show: !!plan },
+    { id: "outreach", label: "Outreach", show: !!plan },
     { id: "charts", label: "Charts", show: !!charts },
     { id: "changes", label: "Changes", show: !!changes, count: changes?.diff?.evidence },
     { id: "compare", label: "Compare", show: !!comparison },
@@ -162,6 +168,7 @@ export function ResultsPanel({
             <PlanView plan={plan} busy={busy} onRefresh={onRefresh} />
           </div>
         )}
+        {active === "outreach" && plan && <OutreachView plan={plan} busy={busy} onRefresh={onRefresh} hasProfile={hasProfile} />}
         {active === "charts" && charts && <ChartsView charts={charts} />}
         {active === "changes" && changes && <ChangesView data={changes} />}
         {active === "compare" && comparison && <CompareView data={comparison} />}

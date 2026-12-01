@@ -163,6 +163,27 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX sessions_expires ON sessions (expires_at);
     `,
   },
+  {
+    id: 3,
+    name: "seller profiles",
+    // One profile per owner (a guest id or an account id, like plans). Stored as JSON text, validated on the way in.
+    sqlite: (db) => {
+      db.exec(`
+        CREATE TABLE seller_profiles (
+          owner_id     TEXT PRIMARY KEY,
+          profile_json TEXT NOT NULL,
+          updated_at   TEXT NOT NULL
+        );
+      `);
+    },
+    postgres: `
+      CREATE TABLE seller_profiles (
+        owner_id     TEXT PRIMARY KEY,
+        profile_json TEXT NOT NULL,
+        updated_at   TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 /** Runs every migration that has not run yet. Safe to call on every start. */

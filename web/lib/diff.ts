@@ -183,6 +183,9 @@ export function parseVerified(text: string | undefined): { facts: Map<string, st
   return { facts, prose: rest.join("\n") };
 }
 
+/** Sections that are lists of sentences, compared item by item. */
+const LIST_KEYS: ReadonlySet<SectionKey> = new Set(["strategic_priorities", "pain_points", "action_plan", "contacts", "discovery_questions", "objections"]);
+
 function textDelta(key: SectionKey, before: AccountPlan, after: AccountPlan): ItemDelta {
   const get = (p: AccountPlan) => {
     const raw = (p[key] as string | undefined) ?? "";
@@ -354,7 +357,7 @@ export function diffPlans(
     const delta =
       key === "competitors" ? competitorsDelta(b, a)
       : key === "key_executives" ? executivesDelta(b, a)
-      : key === "strategic_priorities" || key === "pain_points" || key === "action_plan" ? listDelta(b[key], a[key])
+      : LIST_KEYS.has(key) ? listDelta(b[key] as string[] | undefined, a[key] as string[] | undefined)
       : textDelta(key, b, a);
     const cb = b.confidence?.[key]?.level;
     const ca = a.confidence?.[key]?.level;

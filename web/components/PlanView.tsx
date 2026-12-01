@@ -22,7 +22,7 @@ const ORDER: SectionKey[] = [
   "action_plan",
 ];
 
-function Citations({ ids, sources }: { ids: number[]; sources: Source[] }) {
+export function Citations({ ids, sources }: { ids: number[]; sources: Source[] }) {
   const items = ids.map((id) => sources.find((s) => s.id === id)).filter((s): s is Source => !!s);
   if (!items.length) return null;
   return (

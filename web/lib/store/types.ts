@@ -1,3 +1,4 @@
+import type { SellerProfile } from "@/lib/profile";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
 
 /** A plan that is re-researched on a schedule. */
@@ -124,6 +125,12 @@ export interface PreviousPlan {
  * Every method is scoped to an owner id. A plan that belongs to someone else behaves as if it does not exist.
  */
 export interface PlanStore extends AccountStore {
+  /** What this owner sells. One per owner; null until they set it. */
+  getProfile(ownerId: string): Promise<{ profile: SellerProfile; updatedAt: string } | null>;
+  /** Replaces the owner's profile (pass an already validated one). */
+  saveProfile(ownerId: string, profile: SellerProfile, now?: Date): Promise<void>;
+  deleteProfile(ownerId: string): Promise<boolean>;
+
   /** Inserts or updates a plan. A save with a higher version first keeps the version it replaces. Throws without an owner. */
   savePlan(plan: AccountPlan, charts: ChartBundle, ownerId: string, sessionId: string): Promise<void>;
   listPlans(ownerId: string, limit?: number): Promise<PlanRow[]>;

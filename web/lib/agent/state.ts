@@ -8,6 +8,7 @@ import type {
   PlanDraft,
   RouteDecision,
 } from "@/lib/schemas";
+import type { SellerProfile } from "@/lib/profile";
 import type { SearchHit } from "@/lib/tools/search";
 import type { PageDoc } from "@/lib/tools/scrape";
 
@@ -46,6 +47,8 @@ export const AgentState = Annotation.Root({
   critique: Annotation<Critique | null>(),
   refined: Annotation<boolean>(),
   models: Annotation<Record<string, string>>(),
+  /** What the user sells (loaded by the router from their profile), or null. */
+  seller: Annotation<SellerProfile | null>(),
 });
 
 export type State = typeof AgentState.State;
@@ -66,5 +69,6 @@ export const RESET_INPUT = {
   critique: null,
   refined: false,
   models: {},
+  seller: null,
   scratch: [],
 } satisfies Partial<State>;

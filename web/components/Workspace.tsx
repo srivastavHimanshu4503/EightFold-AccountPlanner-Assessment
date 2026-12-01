@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Menu, X } from "lucide-react";
 import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
+import Link from "next/link";
 import { fetchMe, type Me } from "@/lib/client/auth";
+import type { SellerProfile } from "@/lib/profile";
+import { profileLabel } from "@/lib/profile-text";
 import { streamChat } from "@/lib/client/sse";
 import { Chat } from "./Chat";
 import { Composer } from "./Composer";
@@ -70,6 +73,8 @@ function Inner() {
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
   const [me, setMe] = useState<Me | null>(null);
+  /** What this visitor sells, as a label; null when not set, undefined while loading. */
+  const [seller, setSeller] = useState<string | null | undefined>(undefined);
   const abort = useRef<AbortController | null>(null);
 
   // Persist the conversation for this session.
@@ -109,6 +114,10 @@ function Inner() {
       .then((d: { plans: PlanRow[] }) => setPlans(d.plans))
       .catch(() => undefined);
     void fetchMe().then(setMe);
+    fetch("/api/profile", { cache: "no-store" })
+      .then((r) => (r.ok ? (r.json() as Promise<{ profile: SellerProfile | null }>) : null))
+      .then((d) => setSeller(d?.profile ? profileLabel(d.profile) : null))
+      .catch(() => setSeller(null));
     void fetch("/api/health", { cache: "no-store" })
       .then((r) => r.json())
       .then((h: Health) => setHealth(h))
@@ -353,6 +362,25 @@ function Inner() {
                       <h3 className="text-base font-bold tracking-[-0.01em]">What account are we researching?</h3>
                       <p className="mt-1 text-sm leading-relaxed text-ink-2">Name a company and your sales goal. The agent plans its research, runs web search and market data in parallel, then checks its own plan.</p>
                     </div>
+                    {seller !== undefined && (
+                      <p className="text-[13px] leading-snug text-ink-2">
+                        {seller ? (
+                          <>
+                            Plans are written for <span className="font-medium text-foreground">{seller}</span>.{" "}
+                            <Link href="/profile" className="text-primary hover:underline">
+                              Change
+                            </Link>
+                          </>
+                        ) : (
+                          <>
+                            <Link href="/profile" className="font-medium text-primary hover:underline">
+                              Describe what you sell
+                            </Link>{" "}
+                            and every plan says how your product fits the account, who to contact, and what to write to them.
+                          </>
+                        )}
+                      </p>
+                    )}
                     {noProvider && (
                       <p role="alert" className="rounded-lg border border-warning/30 bg-[#FFFBEB] px-3 py-2 text-xs text-[#78350F]">
                         No AI provider is configured. Add GROQ_API_KEY, GOOGLE_API_KEY or NVIDIA_API_KEY to web/.env.local and restart the server.
@@ -384,7 +412,7 @@ function Inner() {
 
           {/* Analysis canvas */}
           <section aria-label="Analysis Canvas" className={cn("min-h-0 min-w-0 lg:col-span-7 xl:col-span-8", mobileView === "results" ? "block" : "hidden lg:block")}>
-            <ResultsPanel plan={plan} draft={draft} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} onWatchChange={() => void refreshPlans()} />
+            <ResultsPanel plan={plan} draft={draft} charts={charts} comparison={comparison} tab={tab} onTab={setTab} busy={running} onRefresh={(t) => void send(t)} onWatchChange={() => void refreshPlans()} hasProfile={seller === undefined ? null : !!seller} />
           </section>
         </main>
       </div>

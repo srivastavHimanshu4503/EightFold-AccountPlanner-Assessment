@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractCompany, looksUnidentified, mismatchedCompany, toSectionKey } from "@/lib/agent/nodes";
-import type { PlanDraft } from "@/lib/schemas";
+import { extractCompany, looksUnidentified, mismatchedCompany, toSectionKey, toSectionKeys } from "@/lib/agent/nodes";
+import { OUTREACH_KEYS, type PlanDraft } from "@/lib/schemas";
 
 describe("rule-based company extraction (used when every model is down)", () => {
   it.each([
@@ -122,5 +122,40 @@ describe("warning when the sources describe a different company than requested",
     ["Stripe", ""],
   ])("stays quiet for %s: %j", (asked, overview) => {
     expect(mismatchedCompany(asked, overview)).toBeNull();
+  });
+});
+
+describe("outreach section names", () => {
+  it.each([
+    ["outreach", OUTREACH_KEYS.length],
+    ["the outreach section", OUTREACH_KEYS.length],
+    ["outreach for this plan", OUTREACH_KEYS.length],
+    ["meeting prep", OUTREACH_KEYS.length],
+  ])("%s means every outreach section", (raw, n) => {
+    expect(toSectionKeys(raw)).toEqual([...OUTREACH_KEYS]);
+    expect(n).toBe(6);
+  });
+
+  it.each([
+    ["who to contact", "contacts"],
+    ["people to contact", "contacts"], // not key_executives
+    ["the buying committee", "contacts"],
+    ["discovery questions", "discovery_questions"],
+    ["objection handling", "objections"], // not pain_points
+    ["outreach email", "outreach_email"], // one section, not the whole group
+    ["first email", "outreach_email"],
+    ["call opener", "call_opener"],
+    ["fit", "fit_assessment"],
+    ["fit_score", "fit_assessment"],
+    ["pain points", "pain_points"],
+    ["key executives", "key_executives"],
+    ["action plan", "action_plan"],
+  ])("%s means %s", (raw, key) => {
+    expect(toSectionKeys(raw)).toEqual([key]);
+  });
+
+  it("knows nothing about made-up sections", () => {
+    expect(toSectionKeys("")).toEqual([]);
+    expect(toSectionKeys("the weather")).toEqual([]);
   });
 });

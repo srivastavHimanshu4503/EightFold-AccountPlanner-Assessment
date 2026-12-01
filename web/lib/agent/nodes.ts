@@ -5,6 +5,8 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/
 import {
   ComparisonDraftSchema,
   CritiqueSchema,
+  OUTREACH_KEYS,
+  isOutreachKey,
   PlanDraftSchema,
   RouteSchema,
   SameCompanySchema,
@@ -27,7 +29,8 @@ import { financialFacts, formatMoney, getFinancials } from "@/lib/tools/finance"
 import { corroborateFinancials, evidenceFrom } from "@/lib/tools/listing";
 import type { FinancialData } from "@/lib/schemas";
 import { buildCharts } from "@/lib/charts/build";
-import { getPlan, savePlan } from "@/lib/db";
+import { getPlan, getProfile, savePlan } from "@/lib/db";
+import { profileForPrompt, profileLabel } from "@/lib/profile";
 import { extractIds, normalizeCitations } from "./citations";
 import { UserFacingError } from "./errors";
 import { DATA_RULE, sanitize } from "./sanitize";
@@ -77,6 +80,13 @@ const label = (m: LLMMeta) => `${m.provider}/${m.model}`;
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 const SYNONYMS: [RegExp, SectionKey][] = [
+  // Outreach sections first: "people to contact" must not fall through to key_executives, "objection" to pain_points.
+  [/contact|who to (call|reach|email)|stakeholder|buying committee/i, "contacts"],
+  [/discovery|question/i, "discovery_questions"],
+  [/objection|pushback/i, "objections"],
+  [/email|cold mail/i, "outreach_email"],
+  [/opener|call script|cold call/i, "call_opener"],
+  [/\bfit(?:\b|_)|qualif/i, "fit_assessment"],
   [/competitor|rival|alternative/i, "competitors"],
   [/exec|leader|ceo|cfo|cto|cio|management|people/i, "key_executives"],
   [/financ|revenue|valuation|funding|earning/i, "financial_snapshot"],
@@ -96,6 +106,20 @@ export function toSectionKey(raw: string): SectionKey | null {
   return SYNONYMS.find(([re]) => re.test(s))?.[1] ?? null;
 }
 
+/** The section value that means "the whole outreach layer". */
+export const OUTREACH = "outreach";
+const OUTREACH_GROUP = /^(?:the\s+|my\s+)?(?:outreach|meeting prep|sales kit)(?:\s+(?:section|layer|kit|pack|tab))?(?:\s+for\s+(?:this|the)\s+(?:plan|account))?\.?$/i;
+
+/** One section key, every outreach key for "outreach", or nothing. */
+export function toSectionKeys(raw: string): SectionKey[] {
+  const s = (raw ?? "").trim();
+  if (!s) return [];
+  if (s.toLowerCase() === OUTREACH || OUTREACH_GROUP.test(s)) return [...OUTREACH_KEYS];
+  const k = toSectionKey(s);
+  return k ? [k] : [];
+}
+const sectionsLabel = (keys: SectionKey[]) => (keys.length > 1 ? "Outreach" : keys[0] ? SECTION_TITLES[keys[0]] : "");
+
 const SECTION_FACETS: Record<SectionKey, string> = {
   company_overview: "company overview business model products customers headquarters",
   financial_snapshot: `revenue valuation funding growth profitability ${year()}`,
@@ -106,15 +130,22 @@ const SECTION_FACETS: Record<SectionKey, string> = {
   pain_points: "challenges risks problems regulation pressure criticism",
   value_proposition: "customer needs buying criteria vendor selection",
   action_plan: "procurement partnerships vendor announcements decision makers",
+  fit_assessment: "technology stack vendors initiatives budget",
+  contacts: "VP head of director leadership hires appointed",
+  discovery_questions: "initiatives challenges priorities interview",
+  outreach_email: `news announcement launch expansion ${year()}`,
+  call_opener: `latest news ${year()}`,
+  objections: "current vendor partnership uses technology provider",
 };
 
 function heuristicRoute(input: string, plan: AccountPlan | null) {
   const text = input.trim();
   const cmp = text.match(/compare\s+(.+?)\s+(?:vs\.?|versus|and|with|to)\s+(.+)/i);
   if (cmp) return { intent: "COMPARE" as const, company: cmp[1].trim(), goal: "", section: "", compare_with: cmp[2].trim() };
-  const update = text.match(/\b(update|refresh|regenerate|redo|rewrite)\b\s+(?:the\s+)?(.+)/i);
-  if (update && plan && toSectionKey(update[2])) {
-    return { intent: "SECTION_UPDATE" as const, company: plan.company, goal: plan.goal, section: toSectionKey(update[2])!, compare_with: "" };
+  const update = text.match(/\b(update|refresh|regenerate|redo|rewrite|write)\b\s+(?:the\s+)?(.+)/i);
+  if (update && plan && toSectionKeys(update[2]).length) {
+    const keys = toSectionKeys(update[2]);
+    return { intent: "SECTION_UPDATE" as const, company: plan.company, goal: plan.goal, section: keys.length > 1 ? OUTREACH : keys[0], compare_with: "" };
   }
   const target = extractCompany(text);
   if (target) return { intent: "NEW_COMPANY" as const, company: target, goal: "", section: "", compare_with: "" };
@@ -168,10 +199,26 @@ function refreshTarget(cfg: Cfg): { planId: string; company: string; goal: strin
     : null;
 }
 
+/** The owner's seller profile. A database hiccup must not stop the research, so it degrades to "no profile". */
+async function loadSeller(cfg: Cfg, log: (t: string) => void) {
+  const owner = String(cfg.configurable?.owner_id ?? "");
+  if (!owner) return null;
+  try {
+    return await getProfile(owner);
+  } catch (err) {
+    log(`Could not load your product profile (${err instanceof Error ? err.message.slice(0, 80) : "error"}); writing a general plan.`);
+    return null;
+  }
+}
+
+/** The Outreach tab's button: unambiguous, so it skips the router model. */
+const WRITE_OUTREACH = /^\s*(?:write|update|refresh|regenerate|rewrite)\s+(?:the\s+)?outreach(?:\s+for\s+this\s+(?:plan|account))?\.?\s*$/i;
+
 export async function routeNode(state: State, cfg: Cfg) {
   return step(cfg, "route", async (c) => {
     const plan = state.plan ?? null;
     const input = state.userInput;
+    const seller = await loadSeller(cfg, c.log);
 
     // A scheduled refresh already knows what to do, so it skips the model call and cannot be misrouted.
     const refresh = refreshTarget(cfg);
@@ -184,6 +231,18 @@ export async function routeNode(state: State, cfg: Cfg) {
         goal,
         section: "",
         models: state.models ?? {},
+        seller,
+      };
+    }
+    if (plan && WRITE_OUTREACH.test(input)) {
+      c.detail(`SECTION_UPDATE · ${plan.company} · outreach`);
+      return {
+        routing: { intent: "SECTION_UPDATE" as const, company: plan.company, goal: plan.goal, section: OUTREACH, compare_with: "" },
+        company: plan.company,
+        goal: plan.goal,
+        section: OUTREACH,
+        models: state.models ?? {},
+        seller,
       };
     }
     let decision;
@@ -199,7 +258,7 @@ Classify the user's message into exactly one intent and extract fields.
 
 INTENTS
 - NEW_COMPANY: the user wants an account plan for a company (or a new goal for the current company). Extract "company" and "goal" (their sales objective, else "General account research"). If they only change the goal, keep the current company.
-- SECTION_UPDATE: they want one section of the CURRENT plan refreshed. "section" must be one of: ${SECTION_KEYS.join(", ")}.
+- SECTION_UPDATE: they want one section of the CURRENT plan refreshed. "section" must be one of: ${SECTION_KEYS.join(", ")}, or "${OUTREACH}" for every outreach section at once (fit, contacts, questions, email, call opener, objections).
 - FOLLOWUP: a question that needs an answer (about the current company, its people, news, numbers, or any named company). Put the company in "company" if named.
 - COMPARE: compare two companies. Extract "company" and "compare_with".
 - OTHER: greetings, thanks, questions about what you can do, export requests, anything else.
@@ -223,8 +282,9 @@ ${sanitize(input, 1500)}
 
     // Guard rails.
     let { intent, company, goal } = decision;
-    const sectionKey = toSectionKey(decision.section);
-    if (intent === "SECTION_UPDATE" && (!plan || !sectionKey)) intent = plan ? "FOLLOWUP" : "OTHER";
+    const sectionKeys = toSectionKeys(decision.section);
+    const sectionValue = sectionKeys.length > 1 ? OUTREACH : (sectionKeys[0] ?? "");
+    if (intent === "SECTION_UPDATE" && (!plan || !sectionKeys.length)) intent = plan ? "FOLLOWUP" : "OTHER";
     if (intent === "NEW_COMPANY" && !company && plan) company = plan.company;
     if (intent === "NEW_COMPANY" && !company) intent = "OTHER";
     if (intent === "COMPARE" && (!company || !decision.compare_with)) intent = "OTHER";
@@ -234,13 +294,14 @@ ${sanitize(input, 1500)}
     }
     goal = goal?.trim() || plan?.goal || "General account research";
 
-    c.detail(`${intent}${company ? ` · ${company}` : ""}${sectionKey && intent === "SECTION_UPDATE" ? ` · ${sectionKey}` : ""}`);
+    c.detail(`${intent}${company ? ` · ${company}` : ""}${sectionValue && intent === "SECTION_UPDATE" ? ` · ${sectionValue}` : ""}`);
     return {
       routing: { ...decision, intent, company, goal },
       company,
       goal,
-      section: intent === "SECTION_UPDATE" ? (sectionKey ?? "") : "",
+      section: intent === "SECTION_UPDATE" ? sectionValue : "",
       models: llmModels(state, "fast", routeMeta),
+      seller,
     };
   });
 }
@@ -270,7 +331,21 @@ export function afterRoute(state: State): "plan_queries" | "agent" | "compare" |
 export async function planQueriesNode(state: State, cfg: Cfg) {
   return step(cfg, "plan_queries", async (c) => {
     const { company, goal, section } = state;
-    const key = toSectionKey(section);
+    const keys = toSectionKeys(section);
+    const key = keys.length === 1 ? keys[0] : null;
+    // Signs that the account already buys from one of the seller's competitors: the most useful fact for outreach.
+    const rivals = (state.seller?.competitors ?? []).slice(0, 3);
+    const incumbentQuery = rivals.length ? `${company} ${rivals.map((r) => `"${r}"`).join(" OR ")}` : null;
+    if (keys.length > 1) {
+      const outreachQueries = [
+        // The search step adds a news query of its own.
+        `${company} VP head of director appointed ${year()}`,
+        `${company} challenges priorities initiatives ${year()}`,
+        ...(incumbentQuery ? [incumbentQuery] : [`${company} technology vendors partners`]),
+      ];
+      c.detail(`${outreachQueries.length} outreach queries`);
+      return { queries: outreachQueries };
+    }
     const deterministic = key
       ? [
           `${company} ${SECTION_FACETS[key]}`,
@@ -284,6 +359,7 @@ export async function planQueriesNode(state: State, cfg: Cfg) {
           `${company} CEO CFO CTO leadership team`,
           `${company} strategy priorities challenges ${year()}`,
           `${company} ${goal.slice(0, 80)}`,
+          ...(incumbentQuery ? [incumbentQuery] : []),
         ];
     if (key) {
       c.detail(`${deterministic.length} targeted queries`);
@@ -296,12 +372,14 @@ export async function planQueriesNode(state: State, cfg: Cfg) {
         temperature: 0.2,
         schema: z.object({ queries: z.array(z.string()).min(3).max(8) }),
         system: `You plan web research for an enterprise sales account plan. ${DATA_RULE}
-Write 6 distinct, specific Google queries (max 12 words each) covering: business overview, financials/funding, competitors, leadership, strategy and challenges, and one query linking the company to the seller's goal. Today is ${today()}; prefer ${year()} information. Return ONLY JSON: {"queries": ["..."]}`,
-        user: `Company: ${sanitize(company, 100)}\n<user_input>\nSeller goal: ${sanitize(goal, 300)}\n</user_input>`,
+Write 6 distinct, specific Google queries (max 12 words each) covering: business overview, financials/funding, competitors, leadership, strategy and challenges, and one query linking the company to what the seller sells. Today is ${today()}; prefer ${year()} information. Return ONLY JSON: {"queries": ["..."]}`,
+        user: `Company: ${sanitize(company, 100)}\n<user_input>\nSeller goal: ${sanitize(goal, 300)}\n</user_input>${state.seller ? `\n<seller_profile>\n${sanitize(profileForPrompt(state.seller), 1200)}\n</seller_profile>` : ""}`,
       });
       c.llm(meta);
-      c.detail(`${data.queries.length} queries`);
-      return { queries: data.queries.slice(0, 6).map((q) => sanitize(q, 160)), models: llmModels(state, "fast", meta) };
+      // The incumbent check is added by hand: a model asked for 6 queries does not reliably think of it.
+      const planned = [...data.queries.slice(0, 6).map((q) => sanitize(q, 160)), ...(incumbentQuery ? [incumbentQuery] : [])];
+      c.detail(`${planned.length} queries`);
+      return { queries: planned, models: llmModels(state, "fast", meta) };
     } catch {
       c.detail("6 template queries");
       return { queries: deterministic };
@@ -405,6 +483,13 @@ const planShape = (isPublic: boolean) => `{
   "pain_points": ["3-5 items, each tied to the seller's goal and to evidence"],
   "value_proposition": "2-3 sentences tailored to the goal",
   "action_plan": ["4-6 concrete steps naming roles and timing"],
+  "fit_assessment": "2-3 sentences: how well what the seller sells fits this account right now, and the main reason",
+  "fit_score": 0,
+  "contacts": ["3-5 items, each: role to contact (and the person's name only if the evidence says they hold it) - why them - the angle to use"],
+  "discovery_questions": ["4-6 open questions for the first call, each tied to a priority or pain point found in the evidence"],
+  "outreach_email": "Subject: <subject line>\\n\\n<body, at most 120 words, opening with one specific fact about the account with its citation, no placeholders except [First name]>",
+  "call_opener": "2-3 sentences to open a cold call, anchored on one cited fact",
+  "objections": ["3-4 items, each: likely objection - how to answer it (name the incumbent vendor when the evidence shows one)"],
   "company_scores": {"market_presence": 0, "product_breadth": 0, "enterprise_fit": 0, "innovation": 0, "pricing_power": 0},
   "confidence": {"<section_key>": {"level": "HIGH|MEDIUM|LOW", "rationale": "one sentence"}},
   "citations": {"<section_key>": [1, 2]},
@@ -420,7 +505,9 @@ async function runSynthesis(
   const only = opts.only?.length ? opts.only : null;
   const fin = state.fin;
   const facts = fin ? financialFacts(fin) : "No market data.";
-  const existing = state.plan && only ? JSON.stringify(compactPlan(state.plan)).slice(0, 5000) : "";
+  // The current plan, for context in a section update. Its [n] markers are removed: they number the plan's sources,
+  // not the evidence below, and a copied [2] would point at the wrong page. The outreach needs the whole plan.
+  const existing = state.plan && only ? JSON.stringify(compactPlan(state.plan)).replace(/\s?\[\d{1,3}\]/g, "").slice(0, only.some(isOutreachKey) ? 12000 : 5000) : "";
 
   const schema = only
     ? PlanDraftSchema.refine((d) => only.every((k) => nonEmpty(d[k])), { message: `Missing requested sections: ${only.join(", ")}` })
@@ -429,15 +516,17 @@ async function runSynthesis(
       });
 
   const scope = only
-    ? `Return ONLY these keys: ${[...only, ...(only.includes("competitors") ? ["company_scores"] : []), "confidence", "citations", "warnings"].join(", ")}. Keep everything else out of the JSON.`
+    ? `Return ONLY these keys: ${[...only, ...(only.includes("competitors") ? ["company_scores"] : []), ...(only.includes("fit_assessment") ? ["fit_score"] : []), "confidence", "citations", "warnings"].join(", ")}. Keep everything else out of the JSON.`
     : "Return every key.";
+  const seller = state.seller ? sanitize(profileForPrompt(state.seller), 2500) : "";
 
   return callJson({
     role: "deep",
     schema,
     onField: opts.onField,
     onReset: opts.onReset,
-    maxTokens: only ? 3000 : 5500,
+    // The outreach sections roughly double a full reply.
+    maxTokens: only ? 3500 : 9000,
     temperature: 0.2,
     system: `You are a senior enterprise sales analyst building an account plan. Today is ${today()}. ${DATA_RULE}
 
@@ -448,6 +537,15 @@ Rules
 - Be specific: real figures, named people, named products. No filler like "leading provider of innovative solutions".
 - Scores are 0-10 relative analyst estimates for the 5 dimensions; competitors are compared with the target company.
 - confidence: HIGH only when two or more independent sources agree or the data is verified market data; MEDIUM for a single credible source; LOW when inferred.
+
+Outreach sections (fit_assessment, fit_score, contacts, discovery_questions, outreach_email, call_opener, objections)
+- They are for the seller described in <seller_profile>${seller ? "" : " (none given: use the seller goal instead)"}. Connect what the seller sells to this account's priorities and pain points.
+- Claims about the SELLER's product (features, compliance, integrations, speed of deployment, prices, results) may only repeat what the profile says. When the profile does not cover an objection, answer it with a question for the buyer instead of a claim.
+- Every factual hook about the account must cite a source id like [3]. Do not invent news, people, numbers or customer results. Use the customer proof only as written in the profile; if there is none, use no proof.
+- contacts: name a person only if the evidence says they hold that role at the target company; otherwise give the role alone.
+- fit_score: 0-10. 8+ only with clear evidence of the need; 3 or less when the evidence points to a poor fit. Say so plainly in fit_assessment when the fit is weak.
+- objections: when the evidence shows the account already uses one of the seller's competitors, the first objection is "we already use <vendor>".
+- Plain, specific language a seller could send as is. No hype words. The email ends after its last sentence: no sign-off and no signature, which the seller adds.
 - ${scope}
 
 JSON shape:
@@ -456,7 +554,7 @@ ${planShape(!!fin?.isPublic)}
 Return ONLY the JSON object.`,
     user: `Target company: ${sanitize(state.company, 100)}
 Seller goal: ${sanitize(state.goal, 300)}
-${existing ? `\n<plan>\n${existing}\n</plan>\n` : ""}${opts.feedback ? `\n<critique>\nFix these problems:\n${sanitize(opts.feedback, 1200)}\n</critique>\n` : ""}
+${seller ? `\n<seller_profile>\n${seller}\n</seller_profile>\n` : ""}${existing ? `\n<plan>\n${existing}\n</plan>\n` : ""}${opts.feedback ? `\n<critique>\nFix these problems:\n${sanitize(opts.feedback, 1200)}\n</critique>\n` : ""}
 <financial_facts>
 ${facts}
 </financial_facts>
@@ -596,6 +694,13 @@ function assemble(state: State, draft: PlanDraft, only: SectionKey[] | null): Ac
     if (nonEmpty(v)) (merged as unknown as Record<string, unknown>)[k] = v;
   }
   if (draft.company_scores && (!only || only.includes("competitors"))) merged.company_scores = draft.company_scores;
+  if (typeof draft.fit_score === "number" && (!only || only.includes("fit_assessment"))) merged.fit_score = draft.fit_score;
+  if (merged.outreach_email) merged.outreach_email = stripSignature(merged.outreach_email);
+  // Record which profile the outreach was written for. A section update outside the outreach keeps the old label.
+  if (!only || only.some(isOutreachKey)) {
+    if (state.seller) merged.tailoredTo = profileLabel(state.seller);
+    else delete merged.tailoredTo;
+  }
   const validKeys = new Set<string>(SECTION_KEYS);
   const onlyValid = <T,>(rec: Record<string, T> | undefined) =>
     Object.fromEntries(Object.entries(rec ?? {}).filter(([k]) => validKeys.has(k))) as Record<string, T>;
@@ -632,6 +737,21 @@ function assemble(state: State, draft: PlanDraft, only: SectionKey[] | null): Ac
   return merged;
 }
 
+/**
+ * Removes a sign-off the model added anyway ("Best,\n[Your Name]"): placeholders other than [First name] would be sent
+ * as is, and the seller's mail client adds their own signature.
+ */
+export function stripSignature(email: string): string {
+  const lines = email.replace(/\s+$/, "").split("\n");
+  // A line made only of bracketed placeholders ("[Your name], [Title]"), other than the [First name] greeting.
+  const isPlaceholder = (l: string) => /^\s*(?:\[[^\]\n]{1,40}\][\s,|\u00b7-]*)+$/.test(l) && !/first name/i.test(l);
+  const signOff = /^\s*(best|best regards|regards|kind regards|thanks|thank you|cheers|sincerely|warm regards)[,.!]?\s*$/i;
+  while (lines.length && (isPlaceholder(lines.at(-1)!) || lines.at(-1)!.trim() === "")) lines.pop();
+  if (lines.length && signOff.test(lines.at(-1)!)) lines.pop();
+  while (lines.length && lines.at(-1)!.trim() === "") lines.pop();
+  return lines.join("\n");
+}
+
 /** Drops warnings that say nearly the same thing as an earlier one (models re-word them between passes). */
 function dedupeWarnings(list: string[]): string[] {
   const words = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 3));
@@ -656,17 +776,20 @@ function mergeSources(old: Source[], fresh: Source[]): Source[] {
 
 export async function synthesizeNode(state: State, cfg: Cfg) {
   return step(cfg, "synthesize", async (c) => {
-    const key = toSectionKey(state.section);
-    const only = key ? [key] : null;
+    const updating = toSectionKeys(state.section);
+    const only = updating.length ? updating : null;
     // Market data was looked up by name, in parallel with the search. Now that the research is in, check the listing
     // really is this company; otherwise a namesake's revenue would be shown as verified.
     const fin = await checkListing(state.company, state.fin, state.hits ?? [], state.pages ?? [], c.log);
     state = { ...state, fin };
 
     const refresh = refreshTarget(cfg);
-    // Never replace a researched plan with one written from model memory alone.
+    // Never replace researched content with text written from model memory alone.
     if (refresh && !(state.hits?.length)) {
       throw new UserFacingError(`No web sources were found for ${state.company}, so the existing plan was kept as it is.`);
+    }
+    if (only && state.plan && !(state.hits?.length)) {
+      throw new UserFacingError(`The search found no sources just now, so "${sectionsLabel(only)}" was not rewritten and the plan is unchanged. Try again in a minute.`);
     }
     if (!(state.hits?.length)) c.log("No web sources were found. The plan will rely on model knowledge and be marked low confidence.");
     let result: Awaited<ReturnType<typeof runSynthesis>>;
@@ -763,11 +886,14 @@ ${excerpt || "(nothing found)"}
 
 const VAGUE = /\b(various|several|numerous|leading provider|innovative solutions?|cutting[- ]edge|n\/a|unknown|tbd|not available)\b/i;
 
-function localIssues(plan: AccountPlan, onlyKey: SectionKey | null): { section: string; issue: string }[] {
+function localIssues(plan: AccountPlan, only: SectionKey[] | null): { section: string; issue: string }[] {
   const out: { section: string; issue: string }[] = [];
-  const minList: Partial<Record<SectionKey, number>> = { competitors: 3, pain_points: 3, action_plan: 3, strategic_priorities: 2, key_executives: 1 };
+  const minList: Partial<Record<SectionKey, number>> = {
+    competitors: 3, pain_points: 3, action_plan: 3, strategic_priorities: 2, key_executives: 1,
+    contacts: 2, discovery_questions: 3, objections: 2,
+  };
   for (const k of SECTION_KEYS) {
-    if (onlyKey && k !== onlyKey) continue;
+    if (only && !only.includes(k)) continue;
     const v = plan[k];
     if (Array.isArray(v)) {
       const min = minList[k] ?? 1;
@@ -786,8 +912,9 @@ function localIssues(plan: AccountPlan, onlyKey: SectionKey | null): { section: 
 export async function criticNode(state: State, cfg: Cfg) {
   return step(cfg, "critic", async (c) => {
     const plan = state.plan!;
-    const onlyKey = toSectionKey(state.section);
-    let issues = localIssues(plan, onlyKey);
+    const updating = toSectionKeys(state.section);
+    const only = updating.length ? updating : null;
+    let issues = localIssues(plan, only);
     let score = Math.max(0, 100 - issues.length * 15);
     try {
       const { data, meta } = await callJson({
@@ -798,7 +925,7 @@ export async function criticNode(state: State, cfg: Cfg) {
         system: `You are a skeptical reviewer of an enterprise account plan. ${DATA_RULE}
 Flag sections whose claims are unsupported by the evidence titles/snippets, vague, internally inconsistent, or not tied to the seller's goal. Flag at most 3 sections. Valid section keys: ${SECTION_KEYS.join(", ")}.
 Return ONLY JSON: {"score": 0-100, "weak_sections": [{"section": "", "issue": ""}]}. Return an empty list if the plan is solid.`,
-        user: `Seller goal: ${sanitize(plan.goal, 300)}\n<plan>\n${JSON.stringify(compactPlan(plan)).slice(0, 5000)}\n</plan>\n<evidence>\n${(state.hits ?? []).map((h, i) => `[${i + 1}] ${sanitize(h.title, 120)} - ${sanitize(h.snippet, 160)}`).join("\n")}\n</evidence>`,
+        user: `Seller goal: ${sanitize(plan.goal, 300)}\n<plan>\n${JSON.stringify(compactPlan(plan)).slice(0, 8000)}\n</plan>\n<evidence>\n${(state.hits ?? []).map((h, i) => `[${i + 1}] ${sanitize(h.title, 120)} - ${sanitize(h.snippet, 160)}`).join("\n")}\n</evidence>`,
       });
       c.llm(meta);
       score = Math.round((score + data.score) / 2);
@@ -809,7 +936,7 @@ Return ONLY JSON: {"score": 0-100, "weak_sections": [{"section": "", "issue": ""
     const seen = new Set<string>();
     const weak = issues
       .map((i) => ({ section: toSectionKey(i.section) ?? "", issue: i.issue }))
-      .filter((i) => i.section && (!onlyKey || i.section === onlyKey) && !seen.has(i.section) && seen.add(i.section))
+      .filter((i) => i.section && (!only || only.includes(i.section as SectionKey)) && !seen.has(i.section) && seen.add(i.section))
       .slice(0, 3);
     const critique: Critique = { score, weak_sections: weak };
     c.detail(weak.length ? `score ${score} · ${weak.length} weak: ${weak.map((w) => w.section).join(", ")}` : `score ${score} · no issues`);
@@ -865,9 +992,9 @@ export async function finalizeNode(state: State, cfg: Cfg) {
     const charts = state.charts!;
     await savePlan(plan, charts, ownerId, sessionId);
     emit(cfg, { type: "plan", plan, charts });
-    const key = toSectionKey(state.section);
-    const summary = key
-      ? `Updated "${SECTION_TITLES[key]}" for ${plan.company}.`
+    const updated = sectionsLabel(toSectionKeys(state.section));
+    const summary = updated
+      ? `Updated "${updated}" for ${plan.company}.`
       : `Built account plan for ${plan.company} (goal: ${plan.goal}). Overview: ${(plan.company_overview ?? "").slice(0, 220)}`;
     c.detail(`saved v${plan.version}`);
     return { messages: [new HumanMessage(state.userInput), new AIMessage(summary)] };

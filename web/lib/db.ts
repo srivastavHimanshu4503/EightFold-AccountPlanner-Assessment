@@ -55,6 +55,9 @@ export async function getPlan(id: string, ownerId: string) {
 export async function deletePlan(id: string, ownerId: string): Promise<boolean> {
   return (await planStore()).deletePlan(id, ownerId);
 }
+export async function getProfile(ownerId: string) {
+  return (await (await planStore()).getProfile(ownerId))?.profile ?? null;
+}
 export async function getWatch(planId: string, ownerId: string) {
   return (await planStore()).getWatch(planId, ownerId);
 }

@@ -27,10 +27,11 @@ describe("REQUIRE_ACCOUNT=true", () => {
     expect(page.status).toBe(307);
     expect(where(page.location).pathname).toBe("/signin");
     expect(where(page.location).searchParams.get("next")).toBe("/");
+    expect(where((await c.get("/profile")).location).pathname).toBe("/signin");
     const deep = await c.get("/account?x=1");
     expect(where(deep.location).searchParams.get("next")).toBe("/account?x=1");
 
-    for (const path of ["/api/plans", "/api/health", "/api/admin/users"]) {
+    for (const path of ["/api/plans", "/api/health", "/api/admin/users", "/api/profile"]) {
       const r = await c.get(path);
       expect(r.status, path).toBe(401);
       expect(r.json, path).toMatchObject({ signIn: true, accountRequired: true });

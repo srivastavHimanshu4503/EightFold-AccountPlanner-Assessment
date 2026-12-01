@@ -39,11 +39,50 @@ POSTGRES_PASSWORD=<letters and digits> AUTH_SECRET=<20+ random characters> \
 Without Docker, set `DATABASE_URL=postgresql://user:pass@host:5432/db` (add `?sslmode=require` for a hosted database) and `AUTH_SECRET` in `.env.local`. Tables are created on first start, and instances starting together do not race (a Postgres advisory lock serialises setup). `PG_POOL_MAX` (default 10) sets connections per instance, so keep instances × `PG_POOL_MAX` below the server's `max_connections`.
 
 - **`AUTH_SECRET` is required with Postgres and must be the same on every instance.** It signs the cookie that identifies each browser. With a key file per instance, a cookie issued by one instance would be rejected by another, and the app refuses to start without it.
-- **Existing SQLite data is not migrated.** Switching starts with an empty plan list. Your SQLite files are untouched, so you can switch back. Plan ownership is tied to the cookie signing key, which would not carry over, so a copy would not make the old plans reachable.
-- **Still per instance:** the chat rate limiter, the sign-in throttle, and the circuit breakers that skip a failing model or search provider. With N instances the effective rate limit is N times higher.
+- **Existing SQLite data is not migrated.** Switching starts with an empty plan list. Your SQLite files are untouched, so you can switch back. Plan ownership is tied to the cookie signing key, which would not carry over, so a copy would not make the old plans reachable. Accounts and sessions are not copied either.
+- **Still per instance:** the per-address rate limits (chat, sign-in, sign-up) and the circuit breakers that skip a failing model or search provider. With N instances the effective rate limit is N times higher.
 - `GET /api/health?probe=1` reports `storage: { backend, reachable }` and never includes the connection string.
 - The same contract tests run against both backends. `TEST_DATABASE_URL=postgresql://... npm test` adds the Postgres store tests, and `TEST_BACKEND=postgres` as well runs the whole suite, including the agent graph, on Postgres. Use a database you do not mind writing to.
 
+## Accounts, roles and sign-in
+
+People can use the app as a **guest** (the default) or with an **account** (email and password). Accounts add plans that follow you across browsers and devices, sign-out that really ends the session, and an administrator role.
+
+| Setting | Effect |
+| --- | --- |
+| *(nothing set)* | Guest mode plus optional sign-up. Anyone can use the app as a guest; a guest can create an account at any time. |
+| `REQUIRE_ACCOUNT=true` | No guest mode. Pages redirect to `/signin` and the API answers `401` until the visitor signs in. |
+| `ALLOW_REGISTRATION=false` | Closes public sign-up. Administrators add people from **Account, Manage users** (they choose a first password and pass it on). |
+| `ADMIN_EMAILS=a@x.com,b@x.com` | Whoever registers with one of these addresses becomes an administrator. It is the only way to become one: there is no "first user is admin" rule, which anyone who reached a fresh server first could abuse. |
+| `ACCESS_PASSWORD` | The older shared password still works and sits in front of everything, accounts included. |
+
+**What each role can do**
+
+| | Guest | Member | Administrator |
+| --- | --- | --- | --- |
+| Research, chat, voice, exports, scheduling for **their own** plans | yes | yes | yes |
+| See or open anyone else's plans | no | no | no |
+| Change own password | n/a | yes | yes |
+| List users, add users, change roles, disable accounts | no | no | yes |
+
+An administrator has no extra access to other people's plans: every plan query is scoped to its owner in the database layer. The rules live in one table, `lib/auth/policy.ts`, and every API route calls them through `lib/auth/guard.ts`. `tests/authorization.test.ts` checks every route against every kind of visitor and fails if a route is added without a decision.
+
+**How sign-in works**
+
+- Passwords are hashed with scrypt (a unique salt per password, 2^15 cost). They are 10 to 128 characters and must not be the email address (or its part before the @), one repeated character, or on a short list of common passwords. Nothing else is imposed: length matters more than symbols.
+- A successful sign-in sets a random 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie (`ap_session`, plus `Secure` on https). **Only the SHA-256 of the token is stored**, so a copy of the database cannot be replayed as cookies. Sessions last 30 days, are extended at most once a day, and end at 180 days regardless. Signing out, changing the password (all other sessions) or disabling the account (all sessions) ends them on the server immediately.
+- **Lockout:** 5 wrong passwords in a row lock the account for 15 minutes. The counter is in the database, so it holds across instances. While locked, even the right password is refused and is not checked. An unknown email gets the same answer, and takes the same time, as a wrong password, so the form does not reveal which accounts exist. There are also per-address and global rate limits on sign-in and sign-up.
+- **Guest to account:** registering keeps the browser's guest id as the account id, so plans made as a guest and the agent's conversation memory carry over. A guest cookie whose id now belongs to an account is not honoured, so a signed-out browser cannot open that account's plans.
+- The last enabled administrator cannot be demoted or disabled. The rule is applied atomically in the database, so two administrators cannot undo each other at the same moment.
+- State-changing requests carrying another site's `Origin` are rejected (`403`).
+
+**Not included, on purpose:** email verification, password reset and invitation emails (there is no mail service to send them; an administrator sets a first password, and a user can change theirs), account deletion, social or SSO sign-in, audit log. A forgotten password cannot be recovered in the app: an administrator has to replace the password hash in the database (`UPDATE users SET password_hash = ...`, using a hash from `hashPassword`), and there is no admin "reset password" button.
+
+## Database
+
+**PostgreSQL for production, SQLite for zero-setup development.** The data is relational and the rules that matter are constraints: one account per email, plans belong to exactly one user, a plan's versions and schedule disappear with it, the last administrator survives, an account locks after 5 failures even under concurrent guesses. A SQL database enforces these with foreign keys, unique indexes and transactions. A document store would push each of them into application code, where two instances can race. Nothing here needs a document model or horizontal write scaling.
+
+Both backends sit behind one `PlanStore` interface and pass the same contract tests. Schema changes are numbered migrations (`lib/store/migrations.ts`, recorded in a `schema_migrations` table, run under a Postgres advisory lock so instances starting together do not collide). Databases created by earlier versions of this app are adopted by migration 1, and migration 2 adds users and sessions. **Never edit a migration that has shipped:** add a new one. A test fingerprints the shipped ones and fails if they change.
 ## Configure models
 
 Set whichever keys you have. The agent skips providers that are not configured.
@@ -135,12 +174,22 @@ Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (see `.env.example`) and ev
 
 ## Tests
 
+Four layers, from fastest to slowest:
+
 ```bash
-npm test          # 370+ tests, about 5 seconds, no network or API keys needed (Postgres tests are skipped unless TEST_DATABASE_URL is set)
+npm test               # 750+ tests, ~6 s: units, route handlers, the agent graph, SQLite stores. No network, no keys.
+npm run test:coverage  # the same, with a coverage report and a floor (70% overall, 95% for lib/auth)
+npm run test:e2e       # builds the app, starts the real server on a free port, and drives it over HTTP (~20 s)
+TEST_DATABASE_URL=postgresql://... npm test                       # adds the Postgres store tests
+TEST_DATABASE_URL=postgresql://... TEST_BACKEND=postgres npm test # runs the whole suite on Postgres
 ```
 
-The suite runs the real LangGraph agent (routing, parallel research, synthesis, critic and refine, follow-up tools, compare) with only the model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. It also covers the cookie and password gate, owner scoping in SQLite, the SSRF guard, schema tolerance for messy model output, and PDF/PowerPoint/Markdown export with hostile text. Tests use a temporary data directory and strip real credentials from the environment, so they never touch your plans or spend money.
+- **Unit and contract tests** cover password hashing, validation, sessions, the authorization policy, store behaviour (the same contract file runs on SQLite and Postgres), migrations (including adopting an old database) and Postgres concurrency (two administrators demoting each other, parallel wrong passwords).
+- **Route tests** call the real handlers with a cookie-jar "browser" (`tests/browser.ts`): register, sign-in, lockout, sign-out, password change, admin API, and an **authorization matrix** that calls every route as a guest, member and administrator and compares with hand-written expectations. `tests/proxy.test.ts` covers the redirect and 401 gates.
+- **End-to-end tests** (`tests/e2e/`) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys.
+- The agent graph tests run the real LangGraph agent with only model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. Tests strip real credentials from the environment and use a temporary data directory, so they never touch your plans or spend money.
 
+`.github/workflows/ci.yml` runs lint, types and coverage on SQLite, the whole suite on a Postgres service, and the build plus end-to-end tests.
 ## Interface
 
 The look follows `design.md` (Crisp Slate & Cobalt Executive): a slim dark rail for saved plans, a white top bar, the Agent Thread on the left and the Analysis Canvas on the right. The design tokens are the CSS variables at the top of `app/globals.css`; components use aliases of them, so a colour is changed in one place.
@@ -166,11 +215,14 @@ lib/tools/           search, hardened page reader, Yahoo Finance
 lib/export/          PDF (pdfkit), PPTX (pptxgenjs, native charts), Markdown
 lib/charts/          chart data builders
 assets/fonts/        DejaVu fonts so PDFs render curly quotes, €, ₹, → and similar
-lib/identity.ts      per-browser owner cookie (signed)
+lib/auth/            passwords, sessions, authorization policy, the guard every API route uses
+lib/store/           PlanStore: SQLite and Postgres implementations, migrations, accounts
+lib/identity.ts      guest owner cookie (signed)
 lib/access.ts        optional shared-password gate (used by proxy.ts and every API route)
-proxy.ts             redirects signed-out visitors to /login when the gate is on
+proxy.ts             optimistic gates: /login (shared password) and /signin (REQUIRE_ACCOUNT)
+app/signin, app/account, app/admin/users   sign-in, account and user-management pages
 Dockerfile           multi-stage image; docker-compose.yml runs it with a data volume
-tests/               Vitest suite (agent graph, providers, security, storage, exports)
+tests/               Vitest suite (agent graph, providers, security, storage, auth, exports); tests/e2e = real-server tests
 data/                SQLite files and secret.key, created at runtime (gitignored)
 ```
 
@@ -205,10 +257,16 @@ Every plan value comes from a model or a scraped web page, so CSV cells that sta
 - The page reader blocks non-http(s) URLs, credentials in URLs, localhost, private and link-local addresses (including cloud metadata), re-checks every redirect, and caps the response size.
 - Chat input is validated (length, session id format) and rate limited per IP (`RATE_LIMIT_PER_MINUTE`, default 12). The limiter is in memory, so it applies per server instance.
 - **Saved plans are private per browser.** Each browser gets a random owner id in a signed, httpOnly, SameSite=Lax cookie (`ap_uid`). Plans, exports and the agent's conversation memory are scoped to it, and another owner's plan answers `404` exactly like a missing one. Cross-site POST/DELETE requests are rejected. The signing key is generated on first run and stored in `data/secret.key`; set `AUTH_SECRET` (16+ characters) to use your own. It is required when running several server instances, and always required with `DATABASE_URL`.
-- **Access password (recommended for any shared or public deployment).** Set `ACCESS_PASSWORD` and the whole app, pages and API, requires signing in. Unset, there is no gate, which suits local development. Sign-in sets a signed httpOnly cookie valid for 7 days; changing the password signs everyone out. Failed attempts are slowed and throttled (8 per minute per client and 60 per 15 minutes overall), and the `next` redirect only accepts same-site paths. The gate is enforced twice: by `proxy.ts` before routing and again inside every API handler, so it still holds if one layer is skipped. Use a long random password: it is one shared secret, not per-user accounts.
-- **Per-browser privacy is not login.** Without `ACCESS_PASSWORD`, anyone who can reach the server can still use it and spend your API keys, and clearing cookies orphans that browser's saved plans. This is a shared password, not user accounts: everyone who knows it has the same access to the app and the same API budget, though each browser still sees only its own plans.
+- **Access password (recommended for any shared or public deployment).** Set `ACCESS_PASSWORD` and the whole app, pages and API, requires signing in. Unset, there is no gate, which suits local development. Sign-in sets a signed httpOnly cookie valid for 7 days; changing the password signs everyone out. Failed attempts are slowed and throttled (8 per minute per client and 60 per 15 minutes overall), and the `next` redirect only accepts same-site paths. The gate is enforced twice: by `proxy.ts` before routing and again inside every API handler, so it still holds if one layer is skipped. Use a long random password: it is one shared secret. Per-person sign-in is provided by accounts (see above), which can be stacked behind it.
+- **Guest mode is not login.** Without `ACCESS_PASSWORD` or `REQUIRE_ACCOUNT`, anyone who can reach the server can use it and spend your API keys, and clearing cookies orphans a guest's saved plans (create an account to keep them). For a shared or public deployment set `REQUIRE_ACCOUNT=true` (and `ALLOW_REGISTRATION=false` if you do not want strangers signing up). Accounts do not have per-user API budgets: every signed-in user spends the same keys.
 
 ## Known limits
+
+- No email verification, password reset or account deletion (see "Not included" under Accounts). Sign-up addresses are not confirmed.
+- Per-address rate limits for chat, sign-in and sign-up are in memory, so they apply per server instance. The per-account lockout is in the database and does hold across instances.
+- Signing in from another browser does not merge that browser's guest plans into an existing account. Only registering a new account adopts a guest's plans.
+- Deleting a plan does not delete the agent's stored conversation checkpoints for it.
+- The end-to-end tests run on SQLite only. Postgres is covered by the store contract tests and by running the whole route-level suite with `TEST_BACKEND=postgres`.
 
 - PDF export uses DejaVu, which has no CJK glyphs; those characters become `?`.
 - Voice input needs HTTPS or `http://localhost` (a browser rule) and a Groq key for Whisper.

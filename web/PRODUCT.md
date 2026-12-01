@@ -26,7 +26,7 @@ Every claim in a plan carries a confidence level and linked sources, market figu
 
 ## Operating Context
 
-Operate surface. A conversation with the agent on one side, the resulting plan, charts, comparison, and change history on the other. Plans are saved per browser. Several model providers (Gemini, DeepSeek on NVIDIA, Groq) are routed automatically with fallback. Optional scheduled re-research.
+Operate surface. A conversation with the agent on one side, the resulting plan, charts, comparison, and change history on the other. Plans are private to their owner: a guest browser, or an account (email and password; members and administrators) so plans follow the person across devices. Several model providers (Gemini, DeepSeek on NVIDIA, Groq) are routed automatically with fallback. Optional scheduled re-research.
 
 ## Capabilities and Constraints
 
@@ -34,6 +34,7 @@ Operate surface. A conversation with the agent on one side, the resulting plan, 
 - Exports: PDF, Slides (PPTX), Markdown, CSV, JSON.
 - Live streaming of plan sections and of agent steps; saved-plan switching; follow-up chat; voice input.
 - Provider routing is automatic. There is no per-request provider choice.
+- Accounts: sign-in at /signin, account page (change password), and an administrator page to add, disable and change the role of users. There is no email service, so no verification or password-reset mail.
 - Light theme only after the redesign (the approved token set defines no dark palette).
 
 ## Brand Commitments

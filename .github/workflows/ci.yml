@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
     paths: ["web/**", ".github/workflows/ci.yml"]
   pull_request:
     paths: ["web/**", ".github/workflows/ci.yml"]

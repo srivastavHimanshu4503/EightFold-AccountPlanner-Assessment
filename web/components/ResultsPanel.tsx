@@ -1,17 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Download } from "lucide-react";
+import { buildBrief, statsLine } from "@/lib/brief";
 import type { AccountPlan, ChartBundle, Comparison } from "@/lib/schemas";
+import { BriefView } from "./BriefView";
 import { ChartsView } from "./Charts";
 import { ChangesView, type ChangesResponse } from "./ChangesView";
 import { CompareView } from "./CompareView";
-import { OutreachView } from "./OutreachView";
+import { OutreachView, WRITE_OUTREACH_MESSAGE } from "./OutreachView";
+import { ShareControl } from "./ShareControl";
 import { PlanView } from "./PlanView";
 import { WatchControl } from "./WatchControl";
 import { Card, cn } from "./ui";
 import { PROVIDER_LABEL } from "./types";
 
-export type Tab = "plan" | "outreach" | "charts" | "compare" | "changes";
+export type Tab = "plan" | "outreach" | "brief" | "charts" | "compare" | "changes";
 
 function Empty() {
   return (
@@ -25,6 +29,7 @@ function Empty() {
           <li>Nine plan sections, each with a confidence rating and sources</li>
           <li>Outreach: fit, who to contact, discovery questions, a first email and a call opener</li>
           <li>Price, revenue, competitor and source charts</li>
+          <li>A one-page meeting brief, as a PDF or a read-only share link</li>
           <li>Export to PDF, slides, Markdown, CSV or JSON</li>
         </ul>
       </div>
@@ -109,6 +114,7 @@ export function ResultsPanel({
   const tabs: { id: Tab; label: string; show: boolean; count?: number }[] = [
     { id: "plan", label: "Plan", show: !!plan },
     { id: "outreach", label: "Outreach", show: !!plan },
+    { id: "brief", label: "Brief", show: !!plan },
     { id: "charts", label: "Charts", show: !!charts },
     { id: "changes", label: "Changes", show: !!changes, count: changes?.diff?.evidence },
     { id: "compare", label: "Compare", show: !!comparison },
@@ -163,12 +169,39 @@ export function ResultsPanel({
                   ))}
                 </p>
               )}
+              {statsLine(plan.stats) && <p className="text-xs tabular-nums text-muted-foreground">{statsLine(plan.stats)}.</p>}
               <WatchControl planId={plan.id} planVersion={plan.version} disabled={busy} onChanged={onWatchChange} />
             </div>
             <PlanView plan={plan} busy={busy} onRefresh={onRefresh} />
           </div>
         )}
         {active === "outreach" && plan && <OutreachView plan={plan} busy={busy} onRefresh={onRefresh} hasProfile={hasProfile} />}
+        {active === "brief" && plan && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <p className="max-w-prose text-sm text-ink-2">What to read in the five minutes before the meeting, on one page. Every line comes from the plan.</p>
+              <a
+                href={`/api/export/${plan.id}?format=brief`}
+                download
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" aria-hidden /> Download PDF
+              </a>
+            </div>
+            <ShareControl planId={plan.id} disabled={busy} />
+            <BriefView
+              brief={buildBrief(plan)}
+              missingOutreach={
+                <div className="space-y-2 rounded-lg border border-dashed p-4 text-sm text-ink-2">
+                  <p>This plan has no outreach yet, so the brief has no contacts, questions or opener.</p>
+                  <button type="button" onClick={() => onRefresh(WRITE_OUTREACH_MESSAGE)} disabled={busy} className="font-medium text-primary hover:underline disabled:opacity-50">
+                    Write outreach
+                  </button>
+                </div>
+              }
+            />
+          </div>
+        )}
         {active === "charts" && charts && <ChartsView charts={charts} />}
         {active === "changes" && changes && <ChangesView data={changes} />}
         {active === "compare" && comparison && <CompareView data={comparison} />}

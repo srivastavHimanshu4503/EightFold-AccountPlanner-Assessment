@@ -913,3 +913,23 @@ describe("plans written for what the seller sells", () => {
     expect(saved!.plan.call_opener).toBe(first.plan!.plan.call_opener);
   });
 });
+
+describe("what a run records about itself", () => {
+  it("saves measured numbers with the plan: kind, time, searches, pages read and sources", async () => {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "g" }), queries, () => fullPlan(), critique());
+    const r = await run("Research Acme", { thread: "stats" });
+    const stats = r.plan!.plan.stats!;
+    expect(stats).toMatchObject({ kind: "full", searches: 5, pagesRead: 3, sources: 3 }); // 4 planned queries + the news search
+    expect(stats.seconds).toBeGreaterThanOrEqual(1);
+    expect(Date.parse(stats.at)).not.toBeNaN();
+    expect((await getPlan(r.plan!.plan.id, OWNER))!.plan.stats).toEqual(stats);
+
+    llm.calls.length = 0;
+    llm.json.push(route({ intent: "SECTION_UPDATE", section: "competitors" }), () => fullPlan(), critique());
+    const u = await run("Update the competitors section", { thread: "stats" });
+    expect(u.plan!.plan.stats).toMatchObject({ kind: "update", searches: 4 }); // 3 targeted queries + the news search
+    const writer = llm.calls.find((c) => c.system.includes("senior enterprise sales analyst"))!;
+    expect(writer.user).toContain("<plan>"); // this is the update call, which carries the current plan
+    expect(writer.user).not.toContain('"stats"'); // bookkeeping never goes to the model
+  });
+});

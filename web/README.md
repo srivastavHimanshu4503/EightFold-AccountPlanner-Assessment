@@ -59,6 +59,20 @@ Every new plan is then written against it, and gets an **Outreach** tab:
 The model may only repeat what your profile says about your product (it is told to answer an objection with a question rather than invent a feature, a compliance claim or a result). Outreach is written in the same model call as the plan, so it adds no model call; a profile with competitors adds one search (their names at the account). Plans made before this existed show a **Write outreach** button, which runs 3 targeted searches plus the news search and rewrites only the outreach sections. If those searches find nothing, nothing is rewritten. Without a profile, outreach is written for the goal you typed, and the tab says so.
 
 Outreach is also in the Markdown, PDF and CSV exports, and on one slide of the PowerPoint.
+
+## Meeting brief and share links
+
+The **Brief** tab is one page for the five minutes before a call: two sentences on the company, the key numbers (the verified market-data line for a listed company), the fit, their top priorities and pain points, who to contact, four questions, the call opener and two likely objections, with the sources those lines cite. Every line is taken from the plan and only shortened, never rewritten. **Download PDF** (also **Export, Meeting brief**) gives an A4 PDF that is always exactly one page: each block has a height budget and ends in an ellipsis when it runs out, and a test checks the page count. Printing the share page from a browser also fits one page.
+
+**Make a share link** gives a read-only page (`/s/<token>`) with the brief and the full plan, plus its PDF, for a manager or teammate. No account is needed to open it.
+
+- The token is 256 random bits and is the only credential, so the link works through `ACCESS_PASSWORD` and `REQUIRE_ACCOUNT`. Only the plan's owner can make or end one. The rest of the app stays behind the gates.
+- It shows the plan as it is now, so it always shows the latest version. It includes who to contact and the call opener (the page says so before you make it). The full first email is not on the share page.
+- Each plan has at most one link. **New link** ends the old one, **Stop sharing** ends it at once, and links expire after 30 days or when the plan is deleted. Unknown, ended and expired links all answer the same 404.
+- Share pages are sent with `Referrer-Policy: no-referrer` (a reader clicking a source does not leak the token), `X-Robots-Tag: noindex` and `Cache-Control: private, no-store`, and reading a link does not create a guest identity.
+- `ALLOW_SHARING=false` turns sharing off: no new links, and existing links stop opening (they work again if it is switched back on, until they expire).
+
+Each plan also records how its latest version was made, measured during the run: "Researched in 26 s from 12 sources (7 searches, 4 pages read)". It is shown on the Plan tab and in the brief. Plans made before this show nothing rather than a guess.
 ## Accounts, roles and sign-in
 
 People can use the app as a **guest** (the default) or with an **account** (email and password). Accounts add plans that follow you across browsers and devices, sign-out that really ends the session, and an administrator role.
@@ -69,7 +83,8 @@ People can use the app as a **guest** (the default) or with an **account** (emai
 | `REQUIRE_ACCOUNT=true` | No guest mode. Pages redirect to `/signin` and the API answers `401` until the visitor signs in. |
 | `ALLOW_REGISTRATION=false` | Closes public sign-up. Administrators add people from **Account, Manage users** (they choose a first password and pass it on). |
 | `ADMIN_EMAILS=a@x.com,b@x.com` | Whoever registers with one of these addresses becomes an administrator. It is the only way to become one: there is no "first user is admin" rule, which anyone who reached a fresh server first could abuse. |
-| `ACCESS_PASSWORD` | The older shared password still works and sits in front of everything, accounts included. |
+| `ACCESS_PASSWORD` | The older shared password still works and sits in front of everything, accounts included (share links excepted, see below). |
+| `ALLOW_SHARING=false` | No read-only share links. Existing links stop opening. |
 
 **What each role can do**
 
@@ -192,7 +207,7 @@ Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (see `.env.example`) and ev
 Four layers, from fastest to slowest:
 
 ```bash
-npm test               # 850+ tests, ~6 s: units, route handlers, the agent graph, SQLite stores. No network, no keys.
+npm test               # 890+ tests, ~6 s: units, route handlers, the agent graph, SQLite stores. No network, no keys.
 npm run test:coverage  # the same, with a coverage report and a floor (70% overall, 95% for lib/auth)
 npm run test:e2e       # builds the app, starts the real server on a free port, and drives it over HTTP (~20 s)
 TEST_DATABASE_URL=postgresql://... npm test                       # adds the Postgres store tests
@@ -201,7 +216,7 @@ TEST_DATABASE_URL=postgresql://... TEST_BACKEND=postgres npm test # runs the who
 
 - **Unit and contract tests** cover password hashing, validation, sessions, the authorization policy, store behaviour (the same contract file runs on SQLite and Postgres), migrations (including adopting an old database) and Postgres concurrency (two administrators demoting each other, parallel wrong passwords).
 - **Route tests** call the real handlers with a cookie-jar "browser" (`tests/browser.ts`): register, sign-in, lockout, sign-out, password change, admin API, and an **authorization matrix** that calls every route as a guest, member and administrator and compares with hand-written expectations. `tests/proxy.test.ts` covers the redirect and 401 gates.
-- **End-to-end tests** (`tests/e2e/`, 32 tests) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys. Set `E2E_DATABASE_URL=postgresql://...` to run the same tests with the server on Postgres (each server gets its own schema, dropped afterwards).
+- **End-to-end tests** (`tests/e2e/`, 35 tests) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys. Set `E2E_DATABASE_URL=postgresql://...` to run the same tests with the server on Postgres (each server gets its own schema, dropped afterwards).
 - The agent graph tests run the real LangGraph agent with only model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. Tests strip real credentials from the environment and use a temporary data directory, so they never touch your plans or spend money.
 
 `.github/workflows/ci.yml` runs lint, types and coverage on SQLite, the whole suite on a Postgres service, and the build plus end-to-end tests on both SQLite and Postgres.

@@ -10,6 +10,8 @@ import { SCORE_DIMENSIONS, SECTION_KEYS, SECTION_TITLES, type AccountPlan, type 
 const FONT_DIR = path.join(process.cwd(), "assets", "fonts");
 const REGULAR = path.join(FONT_DIR, "DejaVuSans.ttf");
 const BOLD = path.join(FONT_DIR, "DejaVuSans-Bold.ttf");
+/** The bundled fonts, for other PDF exports (the one-page brief). */
+export const PDF_FONTS = { REGULAR, BOLD } as const;
 
 const g = globalThis as unknown as { __pdfFont?: { hasGlyphForCodePoint(cp: number): boolean } };
 function font() {

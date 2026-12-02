@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
-import { MAX_WATCHES, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
+import { MAX_WATCHES, SHARE_TTL_MS, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
 import { addHours, shortError, toWatch, type WatchRow } from "./watch";
-import { addMs, nextFailureState, toRecord, toUser, type UserRow } from "./accounts";
+import { addMs, nextFailureState, toRecord, toShare, toUser, type ShareRow, type UserRow } from "./accounts";
 import { migrateSqlite } from "./migrations";
 
 /** Opens a database and brings its schema up to date (see migrations.ts). Pass ":memory:" for a throwaway one. */
@@ -295,6 +295,39 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
       return conn.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).run(now.toISOString()).changes;
     },
 
+    async getShare(planId: string, ownerId: string, now = new Date()) {
+      const row = conn
+        .prepare(`SELECT token, plan_id, created_at, expires_at FROM plan_shares WHERE plan_id = ? AND owner_id = ? AND expires_at > ?`)
+        .get(planId, ownerId, now.toISOString()) as ShareRow | undefined;
+      return row ? toShare(row) : null;
+    },
+
+    async createShare(planId: string, ownerId: string, token: string, now = new Date(), ttlMs = SHARE_TTL_MS) {
+      return conn.transaction(() => {
+        const owned = conn.prepare(`SELECT 1 FROM plans WHERE id = ? AND owner_id = ?`).get(planId, ownerId);
+        if (!owned) return null;
+        conn.prepare(`DELETE FROM plan_shares WHERE plan_id = ?`).run(planId);
+        const row: ShareRow = { token, plan_id: planId, created_at: now.toISOString(), expires_at: addMs(now, ttlMs) };
+        conn.prepare(`INSERT INTO plan_shares (token, plan_id, owner_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`).run(token, planId, ownerId, row.created_at, row.expires_at);
+        return toShare(row);
+      })();
+    },
+
+    async deleteShare(planId: string, ownerId: string) {
+      return conn.prepare(`DELETE FROM plan_shares WHERE plan_id = ? AND owner_id = ?`).run(planId, ownerId).changes > 0;
+    },
+
+    async openShare(token: string, now = new Date()) {
+      // The owner check on the join means a link can only ever open a plan its creator owns.
+      const row = conn
+        .prepare(
+          `SELECT s.token, s.plan_id, s.created_at, s.expires_at, p.plan_json, p.charts_json
+           FROM plan_shares s JOIN plans p ON p.id = s.plan_id AND p.owner_id = s.owner_id
+           WHERE s.token = ? AND s.expires_at > ?`,
+        )
+        .get(token, now.toISOString()) as (ShareRow & { plan_json: string; charts_json: string }) | undefined;
+      return row ? { plan: JSON.parse(row.plan_json), charts: JSON.parse(row.charts_json), share: toShare(row) } : null;
+    },
     async getProfile(ownerId: string) {
       const row = conn.prepare(`SELECT profile_json, updated_at FROM seller_profiles WHERE owner_id = ?`).get(ownerId) as { profile_json: string; updated_at: string } | undefined;
       return row ? { profile: JSON.parse(row.profile_json), updatedAt: row.updated_at } : null;

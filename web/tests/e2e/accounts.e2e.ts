@@ -252,6 +252,53 @@ describe("plans belong to their owner", () => {
   });
 });
 
+describe("share links", () => {
+  it("opens a read-only page and PDF for anyone with the link, and nothing once it is ended", async () => {
+    const owner = newClient();
+    const { id } = await signUp(owner);
+    const planId = "56565656-5656-4565-8565-565656565656";
+    await seedPlan(server, id, { id: planId, company: "Linked Co", contacts: ["VP of Risk - owns losses"], call_opener: "Saw your Series D." });
+
+    const made = await owner.post(`/api/plans/${planId}/share`);
+    expect(made.status, made.text).toBe(201);
+    const path = made.json.share.path as string;
+
+    const stranger = newClient(); // no account, no cookies
+    const page = await stranger.get(path);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("Linked Co");
+    expect(page.text).toContain("Who to contact");
+    expect(page.text).toContain("Saw your Series D.");
+    expect(page.text).toMatch(/<meta name="robots" content="noindex, nofollow"/);
+    expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(page.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(page.headers.get("cache-control")).toMatch(/no-store/);
+    expect(page.setCookies.some((c) => c.startsWith("ap_uid="))).toBe(false); // reading a link makes no guest
+
+    const pdf = await stranger.get(`${path}/pdf`);
+    expect(pdf.status).toBe(200);
+    expect(new TextDecoder().decode(pdf.bytes.slice(0, 5))).toBe("%PDF-");
+
+    expect((await stranger.get(`/api/plans/${planId}`)).status).toBe(404); // the link opens the page, not the API
+
+    await owner.del(`/api/plans/${planId}/share`);
+    expect((await stranger.get(path)).status).toBe(404);
+    expect((await stranger.get(`${path}/pdf`)).status).toBe(404);
+    expect((await stranger.get(`/s/${"A".repeat(43)}`)).status).toBe(404);
+  });
+
+  it("gives the owner the brief as a one-page PDF download", async () => {
+    const c = newClient();
+    const { id } = await signUp(c);
+    const planId = "57575757-5757-4575-8575-575757575757";
+    await seedPlan(server, id, { id: planId, company: "Brief Co" });
+    const r = await c.get(`/api/export/${planId}?format=brief`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toBe('attachment; filename="Brief_Co_Meeting_Brief.pdf"');
+    expect((new TextDecoder("latin1").decode(r.bytes).match(/\/Type \/Page\b/g) ?? []).length).toBe(1);
+  });
+});
+
 describe("what you sell", () => {
   it("keeps each account's product profile private, and survives sign-out and sign-in", async () => {
     const alice = newClient();

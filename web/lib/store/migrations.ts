@@ -184,6 +184,31 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    id: 4,
+    name: "read-only share links",
+    // One link per plan. The token is the whole credential (256 random bits), so it is the key. Removed with its plan.
+    sqlite: (db) => {
+      db.exec(`
+        CREATE TABLE plan_shares (
+          token      TEXT PRIMARY KEY,
+          plan_id    TEXT NOT NULL UNIQUE REFERENCES plans(id) ON DELETE CASCADE,
+          owner_id   TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL
+        );
+      `);
+    },
+    postgres: `
+      CREATE TABLE plan_shares (
+        token      TEXT PRIMARY KEY,
+        plan_id    TEXT NOT NULL UNIQUE REFERENCES plans(id) ON DELETE CASCADE,
+        owner_id   TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 /** Runs every migration that has not run yet. Safe to call on every start. */

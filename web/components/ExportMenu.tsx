@@ -6,6 +6,7 @@ import type { AccountPlan } from "@/lib/schemas";
 import { Popover } from "./Popover";
 
 const EXPORTS = [
+  { format: "brief", label: "Meeting brief", hint: "One page: fit, who to contact, what to ask" },
   { format: "pdf", label: "PDF", hint: "Formatted report" },
   { format: "pptx", label: "Slides", hint: "PowerPoint deck" },
   { format: "md", label: "Markdown", hint: "Plain text with headings" },
@@ -31,7 +32,7 @@ export function ExportMenu({ plan, busy }: { plan: AccountPlan | null; busy: boo
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${plan.company.replace(/[^A-Za-z0-9._-]+/g, "_")}_Account_Plan.${format}`;
+      a.download = `${plan.company.replace(/[^A-Za-z0-9._-]+/g, "_")}_${format === "brief" ? "Meeting_Brief.pdf" : `Account_Plan.${format}`}`;
       document.body.append(a);
       a.click();
       a.remove();

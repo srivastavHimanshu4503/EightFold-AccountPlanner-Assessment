@@ -15,6 +15,20 @@ const nextConfig: NextConfig = {
     "yahoo-finance2",
     "linkedom",
   ],
+  // A share link's token is its only credential: keep it out of shared caches, search engines and the Referer header
+  // sent when a reader clicks through to a source.
+  async headers() {
+    return [
+      {
+        source: "/s/:path*",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Cache-Control", value: "private, no-store" },
+        ],
+      },
+    ];
+  },
   turbopack: {
     rules: {
       "*.css": {

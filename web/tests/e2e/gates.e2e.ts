@@ -4,6 +4,7 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { STRONG, clientFor, email } from "./client";
+import { seedPlan } from "./seed";
 import { startServer, type RunningServer } from "./server";
 
 const servers: RunningServer[] = [];
@@ -115,6 +116,22 @@ describe("ACCESS_PASSWORD (shared password in front of everything)", () => {
 
     expect((await c.get("/api/plans")).status).toBe(200);
     expect((await c.post("/api/auth/register", { email: email(), password: STRONG })).status).toBe(201);
+  });
+
+  it("lets a share link through, because the link is its own credential", async () => {
+    const s = await boot({ ACCESS_PASSWORD: SHARED, REQUIRE_ACCOUNT: "true" });
+    const owner = clientFor(s.url);
+    await owner.post("/api/login", { password: SHARED });
+    const { id } = (await owner.post("/api/auth/register", { email: email(), password: STRONG })).json.user;
+    const planId = "58585858-5858-4585-8585-585858585858";
+    await seedPlan(s, id, { id: planId, company: "Gated Co" });
+    const path = (await owner.post(`/api/plans/${planId}/share`)).json.share.path as string;
+
+    const stranger = clientFor(s.url);
+    const page = await stranger.get(path);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("Gated Co");
+    expect((await stranger.get("/")).status).toBe(307); // the rest of the app is still behind the password
   });
 
   it("is not bypassed by an account session alone, when both gates are on", async () => {

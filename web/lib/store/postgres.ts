@@ -6,9 +6,9 @@
  */
 import type pg from "pg";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
-import { MAX_WATCHES, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
+import { MAX_WATCHES, SHARE_TTL_MS, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
 import { addHours, shortError, toWatch, type WatchRow } from "./watch";
-import { addMs, nextFailureState, toRecord, toUser, type UserRow } from "./accounts";
+import { addMs, nextFailureState, toRecord, toShare, toUser, type ShareRow, type UserRow } from "./accounts";
 import { migratePostgres } from "./migrations";
 
 export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
@@ -361,6 +361,50 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
       return res.rowCount ?? 0;
     },
 
+    async getShare(planId: string, ownerId: string, now = new Date()) {
+      const { rows } = await pool.query<ShareRow>(
+        `SELECT token, plan_id, created_at, expires_at FROM plan_shares WHERE plan_id = $1 AND owner_id = $2 AND expires_at > $3`,
+        [planId, ownerId, now.toISOString()],
+      );
+      return rows[0] ? toShare(rows[0]) : null;
+    },
+
+    async createShare(planId: string, ownerId: string, token: string, now = new Date(), ttlMs = SHARE_TTL_MS) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const owned = await client.query(`SELECT 1 FROM plans WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [planId, ownerId]);
+        if (!owned.rowCount) {
+          await client.query("COMMIT");
+          return null;
+        }
+        await client.query(`DELETE FROM plan_shares WHERE plan_id = $1`, [planId]);
+        const row: ShareRow = { token, plan_id: planId, created_at: now.toISOString(), expires_at: addMs(now, ttlMs) };
+        await client.query(`INSERT INTO plan_shares (token, plan_id, owner_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`, [token, planId, ownerId, row.created_at, row.expires_at]);
+        await client.query("COMMIT");
+        return toShare(row);
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+
+    async deleteShare(planId: string, ownerId: string) {
+      return ((await pool.query(`DELETE FROM plan_shares WHERE plan_id = $1 AND owner_id = $2`, [planId, ownerId])).rowCount ?? 0) > 0;
+    },
+
+    async openShare(token: string, now = new Date()) {
+      const { rows } = await pool.query<ShareRow & { plan_json: string; charts_json: string }>(
+        `SELECT s.token, s.plan_id, s.created_at, s.expires_at, p.plan_json, p.charts_json
+         FROM plan_shares s JOIN plans p ON p.id = s.plan_id AND p.owner_id = s.owner_id
+         WHERE s.token = $1 AND s.expires_at > $2`,
+        [token, now.toISOString()],
+      );
+      const row = rows[0];
+      return row ? { plan: JSON.parse(row.plan_json), charts: JSON.parse(row.charts_json), share: toShare(row) } : null;
+    },
     async getProfile(ownerId: string) {
       const { rows } = await pool.query<{ profile_json: string; updated_at: string }>(`SELECT profile_json, updated_at FROM seller_profiles WHERE owner_id = $1`, [ownerId]);
       return rows[0] ? { profile: JSON.parse(rows[0].profile_json), updatedAt: rows[0].updated_at } : null;

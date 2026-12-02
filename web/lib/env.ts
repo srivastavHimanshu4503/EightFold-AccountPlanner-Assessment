@@ -69,6 +69,10 @@ export const env = {
   get requireAccount() {
     return /^(1|true|yes|on)$/i.test(clean(process.env.REQUIRE_ACCOUNT));
   },
+  /** When false, no one can make a read-only share link, and existing links stop opening. */
+  get allowSharing() {
+    return !/^(0|false|no|off)$/i.test(clean(process.env.ALLOW_SHARING));
+  },
   /** When false, only addresses listed in ADMIN_EMAILS can create an account; an administrator adds everyone else. */
   get allowRegistration() {
     return !/^(0|false|no|off)$/i.test(clean(process.env.ALLOW_REGISTRATION));

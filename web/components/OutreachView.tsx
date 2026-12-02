@@ -6,6 +6,7 @@ import { Check, Copy, RefreshCw } from "lucide-react";
 import { OUTREACH_KEYS, SECTION_TITLES, type AccountPlan, type SectionKey } from "@/lib/schemas";
 import { CitedText } from "./CitedText";
 import { Citations } from "./PlanView";
+import { fitTone, fitWord } from "./fit";
 import { Badge, Button, Panel, cn, levelTone } from "./ui";
 
 /** The message the "Write outreach" buttons send. The router recognises it without a model call. */
@@ -24,7 +25,6 @@ const splitLead = (s: string): [string, string] => {
   return m ? [m[1], m[2]] : [s, ""];
 };
 
-export const fitWord = (score: number) => (score >= 7 ? "Strong fit" : score >= 4 ? "Possible fit" : "Weak fit");
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -148,7 +148,7 @@ export function OutreachView({ plan, busy, onRefresh, hasProfile }: { plan: Acco
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
             {plan.fit_score !== undefined && (
               <p className="shrink-0">
-                <span className={cn("text-2xl font-bold tabular-nums tracking-[-0.02em]", plan.fit_score >= 7 ? "text-primary" : plan.fit_score >= 4 ? "text-foreground" : "text-danger")}>
+                <span className={cn("text-2xl font-bold tabular-nums tracking-[-0.02em]", fitTone(plan.fit_score))}>
                   {plan.fit_score}
                 </span>
                 <span className="text-sm text-muted-foreground">/10</span>

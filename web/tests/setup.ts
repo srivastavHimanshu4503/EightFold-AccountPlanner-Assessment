@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Runs before every test file. Points all runtime storage at a throwaway directory and removes any
  * real credentials from the environment, so a test can never touch your data or call a paid API.
  */
@@ -34,7 +34,7 @@ if (process.env.TEST_BACKEND === "postgres") {
 
 for (const k of [
   "GROQ_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "NVIDIA_API_KEY", "SERP_API_KEY", "SERPAPI_API_KEY",
-  "EXA_API_KEY", "BRAVE_API_KEY", "BRAVE_SEARCH_API_KEY", "SEARCH_PROVIDERS", "TAVILY_API_KEY", "ACCESS_PASSWORD", "REQUIRE_ACCOUNT", "ALLOW_REGISTRATION", "ADMIN_EMAILS", "CRON_SECRET", "CRON_BATCH", "FAST_ORDER", "DEEP_ORDER", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY",
+  "EXA_API_KEY", "BRAVE_API_KEY", "BRAVE_SEARCH_API_KEY", "SEARCH_PROVIDERS", "TAVILY_API_KEY", "ACCESS_PASSWORD", "REQUIRE_ACCOUNT", "ALLOW_REGISTRATION", "ALLOW_SHARING", "ADMIN_EMAILS", "CRON_SECRET", "CRON_BATCH", "FAST_ORDER", "DEEP_ORDER", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY",
 ]) {
   delete process.env[k];
 }

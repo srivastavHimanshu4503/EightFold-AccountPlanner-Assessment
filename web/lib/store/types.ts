@@ -124,7 +124,30 @@ export interface PreviousPlan {
  *
  * Every method is scoped to an owner id. A plan that belongs to someone else behaves as if it does not exist.
  */
+/** A read-only link to one plan. */
+export interface Share {
+  token: string;
+  planId: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** How long a share link works. Making a new link starts the clock again. */
+export const SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 export interface PlanStore extends AccountStore {
+  /** The plan's current share link, if it has one that has not expired. Scoped to the owner like every plan read. */
+  getShare(planId: string, ownerId: string, now?: Date): Promise<Share | null>;
+  /**
+   * Gives the plan a new link, replacing (and so ending) any earlier one. Null when the plan does not exist or is not
+   * the owner's. The caller makes the token.
+   */
+  createShare(planId: string, ownerId: string, token: string, now?: Date, ttlMs?: number): Promise<Share | null>;
+  /** Ends the plan's link. */
+  deleteShare(planId: string, ownerId: string): Promise<boolean>;
+  /** What a link opens: the plan as it is now. Null for an unknown, ended or expired link. */
+  openShare(token: string, now?: Date): Promise<{ plan: AccountPlan; charts: ChartBundle; share: Share } | null>;
+
   /** What this owner sells. One per owner; null until they set it. */
   getProfile(ownerId: string): Promise<{ profile: SellerProfile; updatedAt: string } | null>;
   /** Replaces the owner's profile (pass an already validated one). */

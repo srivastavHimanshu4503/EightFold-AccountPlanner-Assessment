@@ -1,5 +1,5 @@
 /** Row mapping shared by the SQLite and Postgres account stores. */
-import type { Role, User, UserRecord } from "./types";
+import type { Share, Role, User, UserRecord } from "./types";
 
 export interface UserRow {
   id: string;
@@ -47,3 +47,13 @@ export function nextFailureState(
 }
 
 export const addMs = (from: Date, ms: number) => new Date(from.getTime() + ms).toISOString();
+
+/** A plan_shares row, as both databases return it. */
+export interface ShareRow {
+  token: string;
+  plan_id: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export const toShare = (r: ShareRow): Share => ({ token: r.token, planId: r.plan_id, createdAt: r.created_at, expiresAt: r.expires_at });

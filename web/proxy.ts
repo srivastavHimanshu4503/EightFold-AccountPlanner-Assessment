@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { accessRequired, hasAccess } from "@/lib/access";
 import { readSessionToken } from "@/lib/auth/session";
 import { env } from "@/lib/env";
+import { isSharePath } from "@/lib/share";
 
 /**
  * Optimistic gates: send visitors to the right sign-in page and answer API calls with 401 before any route code runs.
@@ -24,8 +25,11 @@ function redirectTo(req: NextRequest, path: string) {
   return NextResponse.redirect(target, { status: 307, headers: { "Cache-Control": "no-store" } });
 }
 
-/** Reachable without the shared password. /api/cron/* is called by a scheduler, which has no browser cookie and checks its own secret. */
-const isPasswordGateOpen = (p: string) => p === "/login" || p === "/api/login" || p === "/api/healthz" || p.startsWith("/api/cron/");
+/**
+ * Reachable without the shared password. /api/cron/* is called by a scheduler, which has no browser cookie and checks
+ * its own secret. A share link (/s/<token>) carries its own credential; ALLOW_SHARING=false turns those off entirely.
+ */
+const isPasswordGateOpen = (p: string) => p === "/login" || p === "/api/login" || p === "/api/healthz" || p.startsWith("/api/cron/") || isSharePath(p);
 
 /** Reachable without an account when REQUIRE_ACCOUNT is on: the pages and endpoints needed to sign in, plus the probes. */
 const isAccountGateOpen = (p: string) =>

@@ -4,6 +4,7 @@ import { getPlan } from "@/lib/db";
 import { UUID, json } from "@/lib/http";
 import { planToCsv, planToJson } from "@/lib/export/csv";
 import { planToMarkdown } from "@/lib/export/markdown";
+import { planToBriefPdf } from "@/lib/export/brief-pdf";
 import { planToPdf } from "@/lib/export/pdf";
 import { planToPptx } from "@/lib/export/pptx";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
@@ -14,8 +15,10 @@ type Build = (plan: AccountPlan, charts: ChartBundle) => Promise<Uint8Array> | U
 const text = (s: string) => new TextEncoder().encode(s);
 
 /** One entry per supported format: file extension, MIME type, and how to build the bytes. */
-const FORMATS: Record<string, { mime: string; build: Build; fallback?: boolean }> = {
+const FORMATS: Record<string, { mime: string; build: Build; fallback?: boolean; file?: string }> = {
   pdf: { mime: "application/pdf", build: planToPdf, fallback: true },
+  // The one-page meeting brief. Still a .pdf file, named so it does not overwrite the full report.
+  brief: { mime: "application/pdf", build: (p) => planToBriefPdf(p), fallback: true, file: "Meeting_Brief.pdf" },
   pptx: { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", build: planToPptx, fallback: true },
   md: { mime: "text/markdown; charset=utf-8", build: (p) => text(planToMarkdown(p)) },
   csv: { mime: "text/csv; charset=utf-8", build: (p) => text(planToCsv(p)) },
@@ -43,7 +46,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/export/[id]">) {
       new Response(body as BodyInit, {
         headers: {
           "Content-Type": spec.mime,
-          "Content-Disposition": `attachment; filename="${safe}_Account_Plan.${format}"`,
+          "Content-Disposition": `attachment; filename="${safe}_${spec.file ?? `Account_Plan.${format}`}"`,
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
           "Content-Length": String(body.byteLength),

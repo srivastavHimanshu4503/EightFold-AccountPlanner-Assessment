@@ -122,3 +122,18 @@ describe("both gates together", () => {
     expect(passes(proxy(req("/api/healthz")))).toBe(true);
   });
 });
+
+describe("share links", () => {
+  const token = "A".repeat(43);
+
+  it("open without the shared password or an account: the token is the credential", () => {
+    vi.stubEnv("ACCESS_PASSWORD", "the-shared-password-1234");
+    vi.stubEnv("REQUIRE_ACCOUNT", "true");
+    for (const p of [`/s/${token}`, `/s/${token}/pdf`]) expect(passes(proxy(req(p))), p).toBe(true);
+  });
+
+  it.each(["/s/short", `/s/${token}x`, `/s/${token}/other`, `/s/${token}/../../api/plans`, "/s/", `/sx/${token}`])("keeps %s behind the gates", (p) => {
+    vi.stubEnv("ACCESS_PASSWORD", "the-shared-password-1234");
+    expect(passes(proxy(req(p))), p).toBe(false);
+  });
+});

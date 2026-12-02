@@ -37,6 +37,7 @@ describe("the list of migrations", () => {
       1: { postgres: "3d18c97318f307af", sqlite: "7cf90792cdfe9a20" },
       2: { postgres: "306430d154db9fc5", sqlite: "88c1343c4e60ae8c" },
       3: { postgres: "b79f450e9d336ed6", sqlite: "d8e14b6f4539665a" },
+      4: { postgres: "4c3989e3e038c428", sqlite: "b5e4ae17db143653" },
     };
     for (const [id, want] of Object.entries(shipped)) {
       const m = MIGRATIONS.find((x) => x.id === Number(id))!;

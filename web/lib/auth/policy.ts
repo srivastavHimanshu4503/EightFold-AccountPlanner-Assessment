@@ -19,6 +19,7 @@ export type Action =
   | "plan:delete"
   | "plan:export"
   | "plan:schedule"
+  | "plan:share" // make or end a read-only link to one of your plans
   | "profile:read" // what this visitor sells (guests have one too, like plans)
   | "profile:write"
   | "account:update" // change own password
@@ -48,6 +49,6 @@ export function authorize(p: Principal, action: Action, config: { requireAccount
 
 /** Every action, for tests that walk the whole table. */
 export const ACTIONS: readonly Action[] = [
-  "app:use", "agent:run", "voice:transcribe", "plan:list", "plan:read", "plan:write", "plan:delete", "plan:export", "plan:schedule",
+  "app:use", "agent:run", "voice:transcribe", "plan:list", "plan:read", "plan:write", "plan:delete", "plan:export", "plan:schedule", "plan:share",
   "profile:read", "profile:write", "account:update", "admin:users:read", "admin:users:write",
 ];

@@ -220,6 +220,21 @@ export interface Source {
   kind: SourceKind;
 }
 
+/** Measured, not estimated: how the latest version of a plan was produced. */
+export interface RunStats {
+  /** "full": researched from scratch. "update": one section, or the outreach, rewritten. */
+  kind: "full" | "update";
+  /** Wall-clock time of the run, from routing to saving. */
+  seconds: number;
+  /** Web searches run (the planned queries plus the news search). */
+  searches: number;
+  /** Pages the agent opened and read. */
+  pagesRead: number;
+  /** Sources the plan cites or lists, after the run. */
+  sources: number;
+  at: string;
+}
+
 export interface AccountPlan extends PlanDraft {
   id: string;
   version: number;
@@ -230,6 +245,8 @@ export interface AccountPlan extends PlanDraft {
   sources: Source[];
   updatedAt: string;
   models: Record<string, string>;
+  /** What the run that produced this version measured. Absent on plans made before it was recorded. */
+  stats?: RunStats;
   /** The seller profile the plan was written against ("Sift: fraud detection API"). Absent: written for the goal only. */
   tailoredTo?: string;
 }

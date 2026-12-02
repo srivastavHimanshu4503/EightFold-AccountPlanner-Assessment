@@ -1,6 +1,7 @@
 /** The outreach layer outside the agent: how it is copied, exported and compared between versions. */
 import { describe, expect, it } from "vitest";
-import { fitWord, forSending } from "@/components/OutreachView";
+import { fitWord } from "@/components/fit";
+import { forSending } from "@/components/OutreachView";
 import { stripSignature } from "@/lib/agent/nodes";
 import { diffPlans } from "@/lib/diff";
 import { profileLabel } from "@/lib/profile-text";

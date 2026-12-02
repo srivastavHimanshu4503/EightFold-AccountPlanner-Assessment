@@ -244,4 +244,72 @@ export function defineStoreContract(label: string, make: () => Promise<StoreHand
       await expect(s.saveProfile("", profile())).rejects.toThrow(/owner/);
     });
   });
+
+  describe(`${label}: share links`, () => {
+    let h: StoreHandle;
+    let s: PlanStore;
+    beforeEach(async () => {
+      h = await make();
+      s = h.store;
+    });
+    afterEach(() => h.cleanup());
+
+    const T1 = "t".repeat(43);
+    const T2 = "u".repeat(43);
+    const now = new Date("2026-12-01T00:00:00Z");
+    const later = (days: number) => new Date(now.getTime() + days * 86_400_000);
+
+    it("opens the plan as it is now, not as it was when the link was made", async () => {
+      await s.savePlan(makePlan({ id: UUID_A, company: "Shared Co", version: 1 }), EMPTY_CHARTS, "alice", "sess");
+      const share = await s.createShare(UUID_A, "alice", T1, now);
+      expect(share).toEqual({ token: T1, planId: UUID_A, createdAt: now.toISOString(), expiresAt: later(30).toISOString() });
+      await s.savePlan(makePlan({ id: UUID_A, company: "Shared Co", version: 2, goal: "New goal" }), EMPTY_CHARTS, "alice", "sess");
+      const opened = await s.openShare(T1, later(1));
+      expect(opened?.plan.version).toBe(2);
+      expect(opened?.plan.goal).toBe("New goal");
+      expect(await s.getShare(UUID_A, "alice", later(1))).toMatchObject({ token: T1 });
+    });
+
+    it("only lets the plan's owner make, see or end its link", async () => {
+      await s.savePlan(makePlan({ id: UUID_A }), EMPTY_CHARTS, "alice", "sess");
+      expect(await s.createShare(UUID_A, "mallory", T1, now)).toBeNull();
+      expect(await s.openShare(T1, now)).toBeNull();
+      await s.createShare(UUID_A, "alice", T1, now);
+      expect(await s.getShare(UUID_A, "mallory", now)).toBeNull();
+      expect(await s.deleteShare(UUID_A, "mallory")).toBe(false);
+      expect(await s.openShare(T1, now)).not.toBeNull();
+      expect(await s.createShare(UUID_B, "alice", T2, now)).toBeNull(); // no such plan
+    });
+
+    it("keeps one link per plan: a new one ends the old one", async () => {
+      await s.savePlan(makePlan({ id: UUID_A }), EMPTY_CHARTS, "alice", "sess");
+      await s.createShare(UUID_A, "alice", T1, now);
+      await s.createShare(UUID_A, "alice", T2, now);
+      expect(await s.openShare(T1, now)).toBeNull();
+      expect((await s.openShare(T2, now))?.plan.id).toBe(UUID_A);
+      expect((await s.getShare(UUID_A, "alice", now))?.token).toBe(T2);
+    });
+
+    it("stops working when ended, when it expires, and when the plan is deleted", async () => {
+      await s.savePlan(makePlan({ id: UUID_A }), EMPTY_CHARTS, "alice", "sess");
+      await s.createShare(UUID_A, "alice", T1, now);
+      expect(await s.openShare(T1, later(30))).toBeNull(); // expiry is exclusive
+      expect(await s.getShare(UUID_A, "alice", later(31))).toBeNull();
+      expect(await s.openShare(T1, later(29))).not.toBeNull();
+      expect(await s.deleteShare(UUID_A, "alice")).toBe(true);
+      expect(await s.openShare(T1, now)).toBeNull();
+      expect(await s.deleteShare(UUID_A, "alice")).toBe(false);
+
+      await s.createShare(UUID_A, "alice", T2, now);
+      await s.deletePlan(UUID_A, "alice");
+      expect(await s.openShare(T2, now)).toBeNull();
+      await s.savePlan(makePlan({ id: UUID_A }), EMPTY_CHARTS, "alice", "sess"); // same id again: the old link stays dead
+      expect(await s.openShare(T2, now)).toBeNull();
+    });
+
+    it("treats an unknown or hostile token as no link", async () => {
+      expect(await s.openShare("' OR '1'='1", now)).toBeNull();
+      expect(await s.openShare("", now)).toBeNull();
+    });
+  });
 }

@@ -218,6 +218,7 @@ export async function routeNode(state: State, cfg: Cfg) {
   return step(cfg, "route", async (c) => {
     const plan = state.plan ?? null;
     const input = state.userInput;
+    const startedAt = Date.now();
     const seller = await loadSeller(cfg, c.log);
 
     // A scheduled refresh already knows what to do, so it skips the model call and cannot be misrouted.
@@ -232,6 +233,7 @@ export async function routeNode(state: State, cfg: Cfg) {
         section: "",
         models: state.models ?? {},
         seller,
+        startedAt,
       };
     }
     if (plan && WRITE_OUTREACH.test(input)) {
@@ -243,6 +245,7 @@ export async function routeNode(state: State, cfg: Cfg) {
         section: OUTREACH,
         models: state.models ?? {},
         seller,
+        startedAt,
       };
     }
     let decision;
@@ -302,6 +305,7 @@ ${sanitize(input, 1500)}
       section: intent === "SECTION_UPDATE" ? sectionValue : "",
       models: llmModels(state, "fast", routeMeta),
       seller,
+      startedAt,
     };
   });
 }
@@ -639,8 +643,9 @@ function insufficientEvidenceMessage(state: State): string {
 }
 
 function compactPlan(plan: AccountPlan) {
-  const { id: _i, sources: _s, models: _m, version: _v, updatedAt: _u, ...rest } = plan;
-  void _i; void _s; void _m; void _v; void _u;
+  // Bookkeeping the model has no use for (and must not copy into its reply).
+  const { id: _i, sources: _s, models: _m, version: _v, updatedAt: _u, stats: _st, ...rest } = plan;
+  void _i; void _s; void _m; void _v; void _u; void _st;
   return rest;
 }
 
@@ -988,8 +993,19 @@ export async function finalizeNode(state: State, cfg: Cfg) {
     const ownerId = String(cfg.configurable?.owner_id ?? "");
     const sessionId = String(cfg.configurable?.session_id ?? "default");
     if (!ownerId) throw new Error("This run has no owner, so the plan cannot be saved.");
-    const plan = state.plan!;
     const charts = state.charts!;
+    const plan: AccountPlan = {
+      ...state.plan!,
+      stats: {
+        kind: toSectionKeys(state.section).length ? "update" : "full",
+        seconds: state.startedAt ? Math.max(1, Math.round((Date.now() - state.startedAt) / 1000)) : 0,
+        // The search step runs every planned query plus one news search.
+        searches: (state.queries?.length ?? 0) + 1,
+        pagesRead: state.pages?.length ?? 0,
+        sources: state.plan!.sources.length,
+        at: new Date().toISOString(),
+      },
+    };
     await savePlan(plan, charts, ownerId, sessionId);
     emit(cfg, { type: "plan", plan, charts });
     const updated = sectionsLabel(toSectionKeys(state.section));
@@ -997,7 +1013,8 @@ export async function finalizeNode(state: State, cfg: Cfg) {
       ? `Updated "${updated}" for ${plan.company}.`
       : `Built account plan for ${plan.company} (goal: ${plan.goal}). Overview: ${(plan.company_overview ?? "").slice(0, 220)}`;
     c.detail(`saved v${plan.version}`);
-    return { messages: [new HumanMessage(state.userInput), new AIMessage(summary)] };
+    // The conversation state holds exactly what was saved, so the next update starts from the same plan.
+    return { plan, messages: [new HumanMessage(state.userInput), new AIMessage(summary)] };
   });
 }
 

@@ -94,7 +94,7 @@ function Body({ k, plan }: { k: SectionKey; plan: AccountPlan }) {
   );
 }
 
-export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: AccountPlan; busy: boolean; onRefresh: (title: string) => void; readOnly?: boolean }) {
+export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: AccountPlan; busy: boolean; onRefresh?: (title: string) => void; readOnly?: boolean }) {
   // Sections whose "why this confidence" panel is open.
   const [open, setOpen] = useState<ReadonlySet<SectionKey>>(new Set());
   const toggle = (k: SectionKey) =>
@@ -152,7 +152,7 @@ export function PlanView({ plan, busy, onRefresh, readOnly = false }: { plan: Ac
                       {conf.level}
                     </Badge>
                   )}
-                  {!readOnly && REFRESHABLE.includes(k) && (
+                  {!readOnly && onRefresh && REFRESHABLE.includes(k) && (
                     <button
                       type="button"
                       disabled={busy}

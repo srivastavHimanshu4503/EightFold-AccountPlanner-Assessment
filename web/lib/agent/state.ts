@@ -49,6 +49,8 @@ export const AgentState = Annotation.Root({
   models: Annotation<Record<string, string>>(),
   /** What the user sells (loaded by the router from their profile), or null. */
   seller: Annotation<SellerProfile | null>(),
+  /** When this run started (ms), for the measured run time saved with the plan. */
+  startedAt: Annotation<number>(),
 });
 
 export type State = typeof AgentState.State;
@@ -70,5 +72,6 @@ export const RESET_INPUT = {
   refined: false,
   models: {},
   seller: null,
+  startedAt: 0,
   scratch: [],
 } satisfies Partial<State>;

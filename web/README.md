@@ -29,6 +29,8 @@ docker compose up --build           # http://localhost:3000
 
 ## Deploy to Vercel
 
+The full guide, with every environment variable, the email and scheduler setup, and troubleshooting, is in [deployment.md](deployment.md). In short:
+
 Vercel runs the app as serverless functions with a read-only file system, so it must use Postgres. The app refuses to start on Vercel without `DATABASE_URL` rather than losing data.
 
 1. **Import the repository** (Add New, Project) and set **Root Directory** to `web`. The repository root holds the older Python app. Framework, build command and Node.js 22 are picked up from `web/`.

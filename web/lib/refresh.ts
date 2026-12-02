@@ -5,11 +5,17 @@
  * A refresh runs on the plan's own conversation thread, so that thread's memory ends up pointing at the new
  * version rather than a stale one. It skips the model router (the agent already knows what to do) and saves as
  * the next version of the same plan, which is what lets the Changes tab show what moved.
+ *
+ * When the owner turned on "Email me" and the refresh found new evidence, they get one email about it (lib/alerts.ts).
+ * A mail failure is recorded on the schedule but never counts as a failed refresh: the research itself worked.
  */
 import { getGraph } from "@/lib/agent/graph";
 import { RESET_INPUT } from "@/lib/agent/state";
 import { getPlan, getPreviousPlan, planStore } from "@/lib/db";
-import { diffPlans } from "@/lib/diff";
+import { alertEmail } from "@/lib/alerts";
+import { diffPlans, type PlanDiff } from "@/lib/diff";
+import { appUrl, mailConfigured, sendMail } from "@/lib/mail";
+import type { AccountPlan } from "@/lib/schemas";
 import type { AgentEvent } from "@/lib/schemas";
 import type { DueWatch } from "@/lib/store/types";
 
@@ -24,9 +30,19 @@ export interface RefreshResult {
   /** New evidence compared with the version before this refresh: new sources plus changed verified figures. */
   changes?: number;
   error?: string;
+  /** "sent": an alert went out. "failed": one should have, and `emailError` says why. Absent: none was due. */
+  email?: "sent" | "failed";
+  emailError?: string;
 }
 
-async function refreshOne(due: DueWatch): Promise<RefreshResult> {
+/** What a successful refresh hands to the alert step. */
+interface Outcome {
+  result: RefreshResult;
+  plan?: AccountPlan;
+  diff?: PlanDiff;
+}
+
+async function refreshOne(due: DueWatch): Promise<Outcome> {
   const base = { planId: due.planId, company: due.company };
   try {
     const graph = await getGraph();
@@ -62,11 +78,28 @@ async function refreshOne(due: DueWatch): Promise<RefreshResult> {
     const previous = current ? await getPreviousPlan(due.planId, due.ownerId) : null;
     // What gets recorded and shown as "new" is evidence (new sources, changed verified figures), not the raw count of
     // differing sentences, which mostly measures how much the model reworded between runs.
-    const changes = current && previous ? diffPlans({ plan: previous.plan, charts: previous.charts }, { plan: current.plan, charts: current.charts }).evidence : 0;
-    return { ...base, ok: true, version: current?.plan.version, changes };
+    const diff = current && previous ? diffPlans({ plan: previous.plan, charts: previous.charts }, { plan: current.plan, charts: current.charts }) : undefined;
+    return { result: { ...base, ok: true, version: current?.plan.version, changes: diff?.evidence ?? 0 }, plan: current?.plan, diff };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { ...base, ok: false, error: message };
+    return { result: { ...base, ok: false, error: message } };
+  }
+}
+
+/**
+ * Emails the owner about what a refresh found, when they asked for it and there is something new. Returns null when
+ * no email was due. Only accounts get alerts: a guest has no address, and a disabled account gets nothing.
+ */
+async function alertOwner(due: DueWatch, out: Outcome): Promise<{ ok: boolean; error?: string } | null> {
+  if (!due.notify || !out.result.ok || !out.plan || !out.diff || out.diff.evidence < 1) return null;
+  if (!mailConfigured()) return { ok: false, error: "Email is not set up on the server (SMTP_HOST, MAIL_FROM)." };
+  const user = await (await planStore()).getUser(due.ownerId);
+  if (!user || user.disabled) return { ok: false, error: "This plan does not belong to an active account." };
+  try {
+    await sendMail({ to: user.email, ...alertEmail(out.plan, out.diff, appUrl()) });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -86,9 +119,16 @@ export async function runDueRefreshes(limit: number, now: Date = new Date()): Pr
     const due = await store.claimDueWatches(now, limit);
     const results: RefreshResult[] = [];
     for (const d of due) {
-      const r = await refreshOne(d);
-      results.push(r);
+      const out = await refreshOne(d);
+      const r = out.result;
       await store.finishWatch(d.planId, { ok: r.ok, error: r.error, changes: r.changes }, new Date());
+      const mail = await alertOwner(d, out);
+      if (mail) {
+        await store.finishNotification(d.planId, mail, new Date());
+        r.email = mail.ok ? "sent" : "failed";
+        if (mail.error) r.emailError = mail.error;
+      }
+      results.push(r);
     }
     return results;
   } finally {

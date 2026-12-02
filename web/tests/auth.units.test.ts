@@ -254,7 +254,7 @@ describe("authorization policy", () => {
   const allowed = (p: Principal, a: Action, cfg = open) => authorize(p, a, cfg).allow;
 
   const ADMIN_ACTIONS: Action[] = ["admin:users:read", "admin:users:write"];
-  const ACCOUNT_ACTIONS: Action[] = ["account:update", ...ADMIN_ACTIONS];
+  const ACCOUNT_ACTIONS: Action[] = ["account:update", "account:email", ...ADMIN_ACTIONS];
 
   it("covers every action, so a new one cannot be added without a decision", () => {
     expect(new Set(ACTIONS).size).toBe(ACTIONS.length);

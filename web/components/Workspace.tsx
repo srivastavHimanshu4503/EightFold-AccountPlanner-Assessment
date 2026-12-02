@@ -122,6 +122,24 @@ function Inner() {
       .then((r) => r.json())
       .then((h: Health) => setHealth(h))
       .catch(() => undefined);
+    // An alert email links to /?plan=<id>. Open that plan (the API only returns it to its owner), then tidy the address.
+    const linked = new URLSearchParams(window.location.search).get("plan");
+    if (linked && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(linked)) {
+      window.history.replaceState(null, "", window.location.pathname);
+      void fetch(`/api/plans/${linked}`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { plan: AccountPlan; charts: ChartBundle; threadId: string } | null) => {
+          if (!d) return;
+          setPlan(d.plan);
+          setCharts(d.charts);
+          setSessionId(d.threadId);
+          setMessages([{ id: crypto.randomUUID(), role: "assistant", text: `Loaded the saved plan for **${d.plan.company}**. The Changes tab shows what the last check found.` }]);
+          setTab("changes");
+          setMobileView("results");
+        })
+        .catch(() => undefined);
+      return;
+    }
     if (init.planId) {
       void fetch(`/api/plans/${init.planId}`, { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))

@@ -9,6 +9,9 @@ export interface WatchRow {
   last_status: string | null;
   last_error: string | null;
   last_changes: number | null;
+  notify_email: number;
+  last_notified_at: string | null;
+  last_notify_error: string | null;
 }
 
 export function toWatch(r: WatchRow): Watch {
@@ -20,6 +23,9 @@ export function toWatch(r: WatchRow): Watch {
     ...(r.last_status === "ok" || r.last_status === "failed" ? { lastStatus: r.last_status } : {}),
     ...(r.last_error ? { lastError: r.last_error } : {}),
     ...(r.last_changes !== null && r.last_changes !== undefined ? { lastChanges: r.last_changes } : {}),
+    notify: Number(r.notify_email) === 1,
+    ...(r.last_notified_at ? { lastNotifiedAt: r.last_notified_at } : {}),
+    ...(r.last_notify_error ? { lastNotifyError: r.last_notify_error } : {}),
   };
 }
 

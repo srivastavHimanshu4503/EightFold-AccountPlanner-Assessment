@@ -209,6 +209,23 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    id: 5,
+    name: "email alerts on scheduled re-research",
+    // Off for every existing schedule: nobody gets email they did not ask for.
+    sqlite: (db) => {
+      db.exec(`
+        ALTER TABLE plan_watches ADD COLUMN notify_email INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE plan_watches ADD COLUMN last_notified_at TEXT;
+        ALTER TABLE plan_watches ADD COLUMN last_notify_error TEXT;
+      `);
+    },
+    postgres: `
+      ALTER TABLE plan_watches ADD COLUMN notify_email INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE plan_watches ADD COLUMN last_notified_at TEXT;
+      ALTER TABLE plan_watches ADD COLUMN last_notify_error TEXT;
+    `,
+  },
 ];
 
 /** Runs every migration that has not run yet. Safe to call on every start. */

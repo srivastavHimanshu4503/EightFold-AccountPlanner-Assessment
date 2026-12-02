@@ -3,7 +3,7 @@
  * outside world replaced: model replies, web search, page reading and market data.
  */
 import { AIMessage } from "@langchain/core/messages";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, FinancialData } from "@/lib/schemas";
 
 // ── Test doubles ────────────────────────────────────────────────────────────
@@ -71,6 +71,7 @@ import { RESET_INPUT } from "@/lib/agent/state";
 import { getPlan, getPreviousPlan, getWatch, listPlans, planStore } from "@/lib/db";
 import { diffPlans } from "@/lib/diff";
 import { runDueRefreshes } from "@/lib/refresh";
+import { startInbox, type Inbox } from "./smtp";
 
 // ── Scripted model replies ──────────────────────────────────────────────────
 
@@ -931,5 +932,105 @@ describe("what a run records about itself", () => {
     const writer = llm.calls.find((c) => c.system.includes("senior enterprise sales analyst"))!;
     expect(writer.user).toContain("<plan>"); // this is the update call, which carries the current plan
     expect(writer.user).not.toContain('"stats"'); // bookkeeping never goes to the model
+  });
+});
+
+describe("email alerts from a scheduled re-research", () => {
+  const HOUR = 3_600_000;
+  const later = () => new Date(Date.now() + 25 * HOUR);
+  const ACCT = "acct-alerts-0001";
+  let inbox: Inbox;
+  const scheduled: string[] = [];
+  beforeAll(async () => {
+    inbox = await startInbox();
+    await (await planStore()).createUser({ id: ACCT, email: "rep@example.com", passwordHash: "scrypt$x", role: "member" });
+  });
+  afterAll(() => inbox.close());
+  beforeEach(() => {
+    inbox.messages.length = 0;
+    inbox.use({ APP_URL: "https://planner.example.com" });
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    for (const id of scheduled.splice(0)) await (await planStore()).setWatch(id, ACCT, null);
+  });
+
+  async function watched(name: string, notify: boolean) {
+    llm.json.push(route({ intent: "NEW_COMPANY", company: "Acme", goal: "Sell fraud detection" }), queries, () => fullPlan(), critique());
+    const first = await run("Research Acme", { thread: name, owner: ACCT });
+    const plan = first.plan!.plan;
+    const store = await planStore();
+    await store.setWatch(plan.id, ACCT, 24);
+    if (notify) await store.setWatchNotify(plan.id, ACCT, true);
+    scheduled.push(plan.id);
+    return plan;
+  }
+  const newSourceOnTheWeb = () => {
+    web.hits = [...web.hits, { title: "Acme hires a VP of Risk [9]", url: "https://techcrunch.com/acme-vp", snippet: "Acme hired Sam Lee as VP of Risk." }];
+  };
+
+  it("emails the owner once when the refresh finds new evidence, and links to the plan", async () => {
+    const plan = await watched("alert-1", true);
+    newSourceOnTheWeb();
+    llm.json.push(queries, () => fullPlan(), critique());
+    const [r] = await runDueRefreshes(5, later());
+
+    expect(r).toMatchObject({ ok: true, changes: 1, email: "sent" });
+    expect(inbox.messages).toHaveLength(1);
+    const m = inbox.messages[0];
+    expect(m.to && !Array.isArray(m.to) ? m.to.text : "").toBe("rep@example.com");
+    expect(m.subject).toBe("Acme: 1 new finding from your scheduled research");
+    expect(m.text).toContain("Acme hires a VP of Risk (techcrunch.com)");
+    expect(m.text).toContain(`https://planner.example.com/?plan=${plan.id}`);
+    expect((await getWatch(plan.id, ACCT))!.lastNotifiedAt).toBeTruthy();
+  });
+
+  it("sends nothing when nothing new was found", async () => {
+    await watched("alert-2", true);
+    llm.json.push(queries, () => fullPlan(), critique());
+    const [r] = await runDueRefreshes(5, later());
+    expect(r).toMatchObject({ ok: true, changes: 0 });
+    expect(r.email).toBeUndefined();
+    expect(inbox.messages).toHaveLength(0);
+  });
+
+  it("sends nothing when the owner did not ask for alerts", async () => {
+    await watched("alert-3", false);
+    newSourceOnTheWeb();
+    llm.json.push(queries, () => fullPlan(), critique());
+    const [r] = await runDueRefreshes(5, later());
+    expect(r.changes).toBe(1);
+    expect(r.email).toBeUndefined();
+    expect(inbox.messages).toHaveLength(0);
+  });
+
+  it("records a mail failure on the schedule, and still counts the refresh as done", async () => {
+    const plan = await watched("alert-4", true);
+    inbox.use({ SMTP_PASS: "wrong-key" });
+    newSourceOnTheWeb();
+    llm.json.push(queries, () => fullPlan(), critique());
+    const [r] = await runDueRefreshes(5, later());
+    expect(r).toMatchObject({ ok: true, changes: 1, email: "failed" });
+    expect(r.emailError).toMatch(/refused/);
+    const w = (await getWatch(plan.id, ACCT))!;
+    expect(w).toMatchObject({ lastStatus: "ok", lastChanges: 1 });
+    expect(w.lastNotifyError).toMatch(/refused/);
+    expect(w.lastNotifyError).not.toContain("wrong-key");
+    expect((await getPlan(plan.id, ACCT))!.plan.version).toBe(2); // the new version was saved
+  });
+
+  it("sends nothing to a disabled account", async () => {
+    const plan = await watched("alert-5", true);
+    await (await planStore()).setDisabled(ACCT, true);
+    try {
+      newSourceOnTheWeb();
+      llm.json.push(queries, () => fullPlan(), critique());
+      const [r] = await runDueRefreshes(5, later());
+      expect(r.email).toBe("failed");
+      expect(inbox.messages).toHaveLength(0);
+      expect((await getWatch(plan.id, ACCT))!.lastNotifyError).toMatch(/active account/);
+    } finally {
+      await (await planStore()).setDisabled(ACCT, false);
+    }
   });
 });

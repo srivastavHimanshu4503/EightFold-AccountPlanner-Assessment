@@ -75,7 +75,7 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
       expect(await s.claimDueWatches(new Date(now + 23 * HOUR), 5)).toEqual([]); // not due yet
 
       const due = await s.claimDueWatches(new Date(now + 25 * HOUR), 5);
-      expect(due).toEqual([{ planId: UUID_A, ownerId: "alice", threadId: `sess-${UUID_A.slice(0, 8)}`, company: "Acme", goal: "Sell fraud detection", everyHours: 24 }]);
+      expect(due).toEqual([{ planId: UUID_A, ownerId: "alice", threadId: `sess-${UUID_A.slice(0, 8)}`, company: "Acme", goal: "Sell fraud detection", everyHours: 24, notify: false }]);
 
       // A second scheduler a moment later finds nothing: the first one holds the lease.
       expect(await s.claimDueWatches(new Date(now + 25 * HOUR + 60_000), 5)).toEqual([]);
@@ -110,6 +110,7 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
         lastRunAt: "2027-03-01T10:00:00.000Z",
         lastStatus: "ok",
         lastChanges: 7,
+        notify: false,
       });
     });
 
@@ -153,6 +154,61 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
       expect(await s.claimDueWatches(new Date(Date.now() + 48 * HOUR), 5)).toEqual([]);
       await save(UUID_A); // same id again: it must not inherit the old schedule
       expect(await s.getWatch(UUID_A, "alice")).toBeNull();
+    });
+  });
+
+  describe(`${label}: email alerts on a schedule`, () => {
+    let h: StoreHandle;
+    let s: PlanStore;
+    beforeEach(async () => {
+      h = await make();
+      s = h.store;
+    });
+    afterEach(() => h.cleanup());
+    const save = (id = UUID_A, owner = "alice") => s.savePlan(makePlan({ id }), EMPTY_CHARTS, owner, `sess-${id.slice(0, 8)}`);
+
+    it("is off by default, switches on and off, and the scheduler sees it", async () => {
+      await save();
+      expect((await s.setWatch(UUID_A, "alice", 24)).ok).toBe(true);
+      expect((await s.getWatch(UUID_A, "alice"))?.notify).toBe(false);
+      expect((await s.setWatchNotify(UUID_A, "alice", true))?.notify).toBe(true);
+      const due = await s.claimDueWatches(new Date(Date.now() + 25 * HOUR), 5);
+      expect(due.map((d) => d.notify)).toEqual([true]);
+      expect((await s.setWatchNotify(UUID_A, "alice", false))?.notify).toBe(false);
+    });
+
+    it("keeps the choice when the interval changes, and forgets it when the schedule is turned off", async () => {
+      await save();
+      await s.setWatch(UUID_A, "alice", 24);
+      await s.setWatchNotify(UUID_A, "alice", true);
+      await s.setWatch(UUID_A, "alice", 168);
+      expect((await s.getWatch(UUID_A, "alice"))?.notify).toBe(true);
+      await s.setWatch(UUID_A, "alice", null);
+      await s.setWatch(UUID_A, "alice", 24);
+      expect((await s.getWatch(UUID_A, "alice"))?.notify).toBe(false);
+    });
+
+    it("only lets the owner change it, and needs a schedule to exist", async () => {
+      await save();
+      expect(await s.setWatchNotify(UUID_A, "alice", true)).toBeNull(); // no schedule yet
+      await s.setWatch(UUID_A, "alice", 24);
+      expect(await s.setWatchNotify(UUID_A, "mallory", true)).toBeNull();
+      expect((await s.getWatch(UUID_A, "alice"))?.notify).toBe(false);
+      expect(await s.setWatchNotify(UUID_B, "alice", true)).toBeNull(); // no such plan
+    });
+
+    it("records a sent alert, and a failed one without losing when the last one went out", async () => {
+      await save();
+      await s.setWatch(UUID_A, "alice", 24);
+      const t1 = new Date("2026-12-01T10:00:00Z");
+      await s.finishNotification(UUID_A, { ok: true }, t1);
+      expect(await s.getWatch(UUID_A, "alice")).toMatchObject({ lastNotifiedAt: t1.toISOString() });
+      await s.finishNotification(UUID_A, { ok: false, error: "535 Authentication failed\n  at line 2" }, new Date("2026-12-02T10:00:00Z"));
+      const w = (await s.getWatch(UUID_A, "alice"))!;
+      expect(w.lastNotifiedAt).toBe(t1.toISOString());
+      expect(w.lastNotifyError).toBe("535 Authentication failed at line 2"); // one line
+      await s.finishNotification(UUID_A, { ok: true }, new Date("2026-12-03T10:00:00Z"));
+      expect((await s.getWatch(UUID_A, "alice"))?.lastNotifyError).toBeUndefined();
     });
   });
 }

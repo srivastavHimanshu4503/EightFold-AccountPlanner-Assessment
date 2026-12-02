@@ -31,6 +31,7 @@ Operate surface. A conversation with the agent on one side, the resulting plan, 
 ## Capabilities and Constraints
 
 - Views: Plan, Outreach (fit, who to contact, discovery questions, first email, call opener, objections), Charts, Compare, and Changes (what changed since the previous version).
+- Email alerts: "Email me" on a scheduled plan sends one email when a check finds new evidence (any SMTP provider; Brevo suggested).
 - Meeting brief (Brief tab): one page, as a PDF or a read-only share link that needs no account. Run stats are measured, never estimated.
 - Seller profile ("What you sell"): every plan and its outreach are written for the user's own product. Target user for this direction: a solo sales rep preparing for a meeting.
 - Exports: PDF, Slides (PPTX), Markdown, CSV, JSON.

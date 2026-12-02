@@ -12,6 +12,11 @@ export interface Watch {
   lastError?: string;
   /** New evidence the last successful refresh found: new sources plus changed verified figures. */
   lastChanges?: number;
+  /** Email the owner when a refresh finds new evidence. Accounts only; off by default. */
+  notify: boolean;
+  /** When the last alert was sent, or the error that stopped it. */
+  lastNotifiedAt?: string;
+  lastNotifyError?: string;
 }
 
 /** Allowed re-research intervals, in hours. Daily at most: each run costs model and search quota. */
@@ -105,6 +110,8 @@ export interface DueWatch {
   company: string;
   goal: string;
   everyHours: number;
+  /** Email the owner if this refresh finds something new. */
+  notify: boolean;
 }
 
 export type SetWatchResult = { ok: true; watch: Watch | null } | { ok: false; reason: "not_found" | "limit" };
@@ -166,6 +173,10 @@ export interface PlanStore extends AccountStore {
   /** Puts a plan on a schedule (everyHours) or takes it off (null). First run is one interval from now. */
   setWatch(planId: string, ownerId: string, everyHours: number | null): Promise<SetWatchResult>;
   getWatch(planId: string, ownerId: string): Promise<Watch | null>;
+  /** Turns email alerts on or off for a plan that is on a schedule. Null when it is not (or is not the owner's). */
+  setWatchNotify(planId: string, ownerId: string, notify: boolean): Promise<Watch | null>;
+  /** Records that an alert was sent, or why it was not. */
+  finishNotification(planId: string, result: { ok: boolean; error?: string }, now: Date): Promise<void>;
   /**
    * Claims up to `limit` watches that are due. Each claimed watch is leased (its next run is pushed out by
    * `leaseMs`), so two schedulers never run the same plan, and a crashed run is retried after the lease.

@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { Field } from "@/components/Field";
 import { Badge, Button, Card } from "@/components/ui";
 import { fetchMe, postJson, signOut, type Me } from "@/lib/client/auth";
+import { EmailAlerts } from "./EmailAlerts";
 
 export function AccountPanel() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -72,6 +73,8 @@ export function AccountPanel() {
               </button>
             </div>
           </Card>
+
+          <EmailAlerts />
 
           <Card className="p-5">
             <h2 className="text-sm font-semibold">Change password</h2>

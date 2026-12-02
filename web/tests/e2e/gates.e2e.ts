@@ -4,6 +4,7 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { STRONG, clientFor, email } from "./client";
+import { FROM, SMTP_PASS, SMTP_USER, startInbox } from "../smtp";
 import { seedPlan } from "./seed";
 import { startServer, type RunningServer } from "./server";
 
@@ -157,6 +158,26 @@ describe("ACCESS_PASSWORD (shared password in front of everything)", () => {
     expect(where((await c.get("/")).location).pathname).toBe("/signin");
     await c.post("/api/auth/register", { email: email(), password: STRONG });
     expect((await c.get("/")).status).toBe(200);
+  });
+});
+
+describe("email", () => {
+  it("sends a real test email from the built server through SMTP, to the signed-in account only", async () => {
+    const inbox = await startInbox();
+    try {
+      const s = await boot({ SMTP_HOST: "127.0.0.1", SMTP_PORT: String(inbox.port), SMTP_USER, SMTP_PASS, MAIL_FROM: FROM, APP_URL: "https://planner.example.com" });
+      const c = clientFor(s.url);
+      const address = email("mail");
+      await c.post("/api/auth/register", { email: address, password: STRONG });
+      expect((await c.get("/api/account/email")).json).toEqual({ configured: true, to: address, linksTo: "https://planner.example.com" });
+      const r = await c.post("/api/account/email", { to: "someone-else@example.com" });
+      expect(r.status, r.text).toBe(200);
+      expect(inbox.messages).toHaveLength(1);
+      expect(inbox.messages[0].to && !Array.isArray(inbox.messages[0].to) ? inbox.messages[0].to.text : "").toBe(address);
+      expect((await clientFor(s.url).post("/api/account/email")).status).toBe(401); // a guest cannot send
+    } finally {
+      await inbox.close();
+    }
   });
 });
 

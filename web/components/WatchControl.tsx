@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import { CalendarClock } from "lucide-react";
 import type { Watch } from "@/lib/store/types";
-import { Spinner } from "./ui";
+import { Spinner, cn } from "./ui";
 
 interface WatchInfo {
   watch: Watch | null;
@@ -11,6 +11,8 @@ interface WatchInfo {
   available: boolean;
   intervals: number[];
   max: number;
+  /** "Email me" needs email set up on the server and a signed-in account (a guest has no address). */
+  alerts?: { available: boolean; signedIn: boolean; to?: string };
 }
 
 const LABEL: Record<number, string> = { 24: "Daily", 168: "Weekly", 720: "Monthly" };
@@ -29,6 +31,7 @@ export function WatchControl({ planId, planVersion, disabled, onChanged }: { pla
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ key: string; text: string } | null>(null);
   const selectId = useId();
+  const notifyId = useId();
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -44,27 +47,32 @@ export function WatchControl({ planId, planVersion, disabled, onChanged }: { pla
   const info = loaded && loaded.key === key ? loaded.info : null;
   if (!info || !info.available) return null;
 
-  const change = async (value: string) => {
+  const save = async (change: { everyHours?: number | null; notify?: boolean }) => {
     setSaving(true);
     setError(null);
+    // The checkbox ticks at once; if the server refuses, the catch below puts it back.
+    if (change.notify !== undefined && info.watch) setLoaded({ key, info: { ...info, watch: { ...info.watch, notify: change.notify } } });
     try {
       const res = await fetch(`/api/plans/${planId}/watch`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ everyHours: value ? Number(value) : null }),
+        body: JSON.stringify(change),
       });
       const body = (await res.json().catch(() => ({}))) as Partial<WatchInfo> & { error?: string };
       if (!res.ok) throw new Error(body.error ?? `Could not save (${res.status}).`);
       setLoaded({ key, info: { ...info, watch: body.watch ?? null } });
       onChanged?.(); // the sidebar shows the schedule too
     } catch (err) {
+      setLoaded({ key, info }); // undo the optimistic change
       setError({ key, text: err instanceof Error ? err.message : "Could not save." });
     } finally {
       setSaving(false);
     }
   };
 
+  const change = (value: string) => save({ everyHours: value ? Number(value) : null });
   const w = info.watch;
+  const alerts = info.alerts;
   const status = !w
     ? null
     : w.lastStatus === "failed"
@@ -72,6 +80,15 @@ export function WatchControl({ planId, planVersion, disabled, onChanged }: { pla
       : w.lastRunAt
         ? `Last checked ${when(w.lastRunAt)}: ${w.lastChanges ? `${w.lastChanges} new ${w.lastChanges === 1 ? "source or figure" : "sources or figures"} (see the Changes tab)` : "no new sources or figures"}. Next check ${when(w.nextRunAt)}.`
         : `First check ${when(w.nextRunAt)}.`;
+  const alertStatus = !w?.notify
+    ? null
+    : w.lastNotifyError
+      ? `Last alert not sent: ${w.lastNotifyError}`
+      : w.lastNotifiedAt
+        ? `Last alert sent ${when(w.lastNotifiedAt)}.`
+        : alerts?.to
+          ? `Emails ${alerts.to} when a check finds something new.`
+          : null;
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-2 text-xs text-muted-foreground">
@@ -93,6 +110,30 @@ export function WatchControl({ planId, planVersion, disabled, onChanged }: { pla
       </select>
       {saving && <Spinner className="size-3" />}
       {status && <span className="min-w-0 [overflow-wrap:anywhere]">{status}</span>}
+      {w && alerts?.available && alerts.signedIn && (
+        <span className="flex basis-full flex-wrap items-center gap-x-2 gap-y-1 pl-5">
+          <input
+            id={notifyId}
+            type="checkbox"
+            checked={w.notify}
+            disabled={disabled || saving}
+            onChange={(e) => void save({ notify: e.target.checked })}
+            className="size-3.5 accent-[var(--primary)] disabled:opacity-60"
+          />
+          <label htmlFor={notifyId} className="text-foreground">
+            Email me
+          </label>
+          {alertStatus && <span className={cn("min-w-0 [overflow-wrap:anywhere]", w.lastNotifyError && "text-danger")}>{alertStatus}</span>}
+        </span>
+      )}
+      {w && alerts?.available && !alerts.signedIn && (
+        <span className="basis-full pl-5">
+          <a href="/signin" className="text-primary hover:underline">
+            Sign in
+          </a>{" "}
+          to get an email when a check finds something new.
+        </span>
+      )}
       {error?.key === key && (
         <span role="alert" className="text-danger">
           {error.text}

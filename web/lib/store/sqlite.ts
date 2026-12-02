@@ -159,19 +159,31 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
       return row ? toWatch(row) : null;
     },
 
+    async setWatchNotify(planId: string, ownerId: string, notify: boolean): Promise<Watch | null> {
+      const changed = conn.prepare(`UPDATE plan_watches SET notify_email = ? WHERE plan_id = ? AND owner_id = ?`).run(notify ? 1 : 0, planId, ownerId).changes;
+      if (!changed) return null;
+      return toWatch(conn.prepare(`SELECT * FROM plan_watches WHERE plan_id = ?`).get(planId) as WatchRow);
+    },
+
+    async finishNotification(planId: string, result: { ok: boolean; error?: string }, now: Date) {
+      conn
+        .prepare(`UPDATE plan_watches SET last_notified_at = CASE WHEN ? THEN ? ELSE last_notified_at END, last_notify_error = ? WHERE plan_id = ?`)
+        .run(result.ok ? 1 : 0, now.toISOString(), result.ok ? null : shortError(result.error), planId);
+    },
+
     async claimDueWatches(now: Date, limit: number, leaseMs = WATCH_LEASE_MS): Promise<DueWatch[]> {
       return conn.transaction(() => {
         const rows = conn
           .prepare(
-            `SELECT w.plan_id, w.owner_id, w.every_hours, p.thread_id, p.company, p.goal
+            `SELECT w.plan_id, w.owner_id, w.every_hours, w.notify_email, p.thread_id, p.company, p.goal
              FROM plan_watches w JOIN plans p ON p.id = w.plan_id AND p.owner_id = w.owner_id
              WHERE w.next_run_at <= ? ORDER BY w.next_run_at LIMIT ?`,
           )
-          .all(now.toISOString(), limit) as { plan_id: string; owner_id: string; every_hours: number; thread_id: string; company: string; goal: string }[];
+          .all(now.toISOString(), limit) as { plan_id: string; owner_id: string; every_hours: number; notify_email: number; thread_id: string; company: string; goal: string }[];
         const lease = new Date(now.getTime() + leaseMs).toISOString();
         const push = conn.prepare(`UPDATE plan_watches SET next_run_at = ? WHERE plan_id = ?`);
         for (const r of rows) push.run(lease, r.plan_id);
-        return rows.map((r) => ({ planId: r.plan_id, ownerId: r.owner_id, threadId: r.thread_id, company: r.company, goal: r.goal, everyHours: r.every_hours }));
+        return rows.map((r) => ({ planId: r.plan_id, ownerId: r.owner_id, threadId: r.thread_id, company: r.company, goal: r.goal, everyHours: r.every_hours, notify: r.notify_email === 1 }));
       })();
     },
 

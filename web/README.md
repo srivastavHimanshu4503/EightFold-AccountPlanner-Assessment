@@ -175,6 +175,41 @@ Call it every 15 to 60 minutes (cron, GitHub Actions `schedule`, or your platfor
 - **The password gate.** `ACCESS_PASSWORD` protects the whole app, but `/api/cron/*` is exempt because a scheduler has no browser cookie. That route is guarded by `CRON_SECRET` alone, and failed attempts are rate limited per IP. Use a long random secret and HTTPS.
 - A schedule needs the plan's conversation. It refreshes on the same thread, so avoid chatting about that plan while a refresh is running.
 
+### Running the schedule with GitHub Actions
+
+`.github/workflows/refresh.yml` calls the endpoint at minute 17 of every hour. An hour with nothing due costs nothing (no model call, no search). It needs the app at a public address: GitHub cannot reach `localhost`.
+
+1. In the repository, open **Settings, Secrets and variables, Actions** and add `PLANNER_URL` (for example `https://planner.example.com`) and `CRON_SECRET` (the same value as on the server).
+2. Run it once by hand from the **Actions** tab (**Scheduled re-research, Run workflow**) and check the log line, for example `{"claimed":0,"refreshed":0,"failed":0,"emailed":0,"emailFailed":0}`.
+
+Without the secrets the workflow says "not configured" and stops, so it never fails or calls anything. The log prints counts only, because workflow logs are visible to anyone who can see the repository and a company name or an error can say who you are researching. Each plan's last result is shown in the app next to **Re-research**. On your own machine, Windows Task Scheduler or cron can run the same `curl` command instead.
+
+## Email alerts
+
+With email set up, **Email me** appears next to **Re-research** on a scheduled plan (signed-in accounts only: a guest has no address). When a scheduled check finds new evidence, meaning new sources or changed verified figures (the same count as "N new" in the sidebar), the owner gets one email. It lists the changed figures, the new sources with links, new contacts, pain points and priorities, and which other sections changed, then links to the plan, which opens on the Changes tab. A check that finds nothing new sends nothing. The email is built from the diff between the two versions, so it costs no model call.
+
+Any SMTP provider works (Nodemailer). With [Brevo](https://www.brevo.com) (free plan: 300 emails a day):
+
+1. Create an account, and add and verify the address you will send from (**Senders, domains and dedicated IPs**).
+2. Open **SMTP and API, SMTP** and generate an SMTP key.
+3. In `.env.local`:
+
+   ```bash
+   SMTP_HOST=smtp-relay.brevo.com
+   SMTP_PORT=587
+   SMTP_USER=<the SMTP login Brevo shows>
+   SMTP_PASS=<the SMTP key>
+   MAIL_FROM=Account Planner <alerts@yourdomain.com>
+   APP_URL=https://planner.example.com   # where the email links point; optional
+   ```
+
+4. Restart, open **Account settings** and press **Send a test email**.
+
+- **Encryption is required** (STARTTLS on 587, or TLS on 465) for every host except `localhost`, so a local catcher such as Mailpit works and a mistyped host cannot receive the key in clear text.
+- **Deliverability.** Mail from a free address (Gmail, Outlook) sent through Brevo often lands in spam, because that domain does not authorise Brevo to send for it. Authenticate a domain you own in Brevo (it gives you the DNS records) for alerts that reach the inbox.
+- **Failures.** A mail error is recorded and shown next to **Email me** ("Last alert not sent: ..."), and never marks the research as failed: the new plan version is still saved. The error text is the mail server's reply and never includes the key.
+- The test button sends at most 3 emails an hour per account, always to the signed-in account's own address.
+
 ## How the agent works
 
 ```
@@ -207,7 +242,7 @@ Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (see `.env.example`) and ev
 Four layers, from fastest to slowest:
 
 ```bash
-npm test               # 890+ tests, ~6 s: units, route handlers, the agent graph, SQLite stores. No network, no keys.
+npm test               # 950+ tests, ~6 s: units, route handlers, the agent graph, SQLite stores. No network, no keys.
 npm run test:coverage  # the same, with a coverage report and a floor (70% overall, 95% for lib/auth)
 npm run test:e2e       # builds the app, starts the real server on a free port, and drives it over HTTP (~20 s)
 TEST_DATABASE_URL=postgresql://... npm test                       # adds the Postgres store tests
@@ -216,7 +251,7 @@ TEST_DATABASE_URL=postgresql://... TEST_BACKEND=postgres npm test # runs the who
 
 - **Unit and contract tests** cover password hashing, validation, sessions, the authorization policy, store behaviour (the same contract file runs on SQLite and Postgres), migrations (including adopting an old database) and Postgres concurrency (two administrators demoting each other, parallel wrong passwords).
 - **Route tests** call the real handlers with a cookie-jar "browser" (`tests/browser.ts`): register, sign-in, lockout, sign-out, password change, admin API, and an **authorization matrix** that calls every route as a guest, member and administrator and compares with hand-written expectations. `tests/proxy.test.ts` covers the redirect and 401 gates.
-- **End-to-end tests** (`tests/e2e/`, 35 tests) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys. Set `E2E_DATABASE_URL=postgresql://...` to run the same tests with the server on Postgres (each server gets its own schema, dropped afterwards).
+- **End-to-end tests** (`tests/e2e/`, 36 tests) start the built server as a child process with every API key blanked and its own temporary data directory, then use real HTTP, real `Set-Cookie` headers and a real restart. They cover cookie flags, sign-out invalidating a copied cookie, two users' isolation (read, export, delete), PDF/PPTX/Markdown/CSV/JSON downloads, cross-site requests, the admin flows, `REQUIRE_ACCOUNT` and `ACCESS_PASSWORD` redirects, the cron endpoint, and persistence across a restart. Plans are put in the database directly, because making one through the agent would need paid model keys. Set `E2E_DATABASE_URL=postgresql://...` to run the same tests with the server on Postgres (each server gets its own schema, dropped afterwards).
 - The agent graph tests run the real LangGraph agent with only model replies, web search and market data replaced. Provider fallback is tested against local servers that speak the OpenAI protocol. Tests strip real credentials from the environment and use a temporary data directory, so they never touch your plans or spend money.
 
 `.github/workflows/ci.yml` runs lint, types and coverage on SQLite, the whole suite on a Postgres service, and the build plus end-to-end tests on both SQLite and Postgres.

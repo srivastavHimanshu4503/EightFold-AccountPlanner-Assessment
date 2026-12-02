@@ -208,7 +208,7 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
 
     async claimDueWatches(now: Date, limit: number, leaseMs = WATCH_LEASE_MS): Promise<DueWatch[]> {
       // SKIP LOCKED: schedulers on several instances never wait for, or pick, the same plan.
-      const { rows } = await pool.query<{ plan_id: string; owner_id: string; every_hours: number; thread_id: string; company: string; goal: string }>(
+      const { rows } = await pool.query<{ plan_id: string; owner_id: string; every_hours: number; notify_email: number; thread_id: string; company: string; goal: string }>(
         `WITH due AS (
            SELECT w.plan_id FROM plan_watches w
            JOIN plans p ON p.id = w.plan_id AND p.owner_id = w.owner_id
@@ -218,10 +218,22 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
          UPDATE plan_watches w SET next_run_at = $3
          FROM due, plans p
          WHERE w.plan_id = due.plan_id AND p.id = w.plan_id
-         RETURNING w.plan_id, w.owner_id, w.every_hours, p.thread_id, p.company, p.goal`,
+         RETURNING w.plan_id, w.owner_id, w.every_hours, w.notify_email, p.thread_id, p.company, p.goal`,
         [now.toISOString(), limit, new Date(now.getTime() + leaseMs).toISOString()],
       );
-      return rows.map((r) => ({ planId: r.plan_id, ownerId: r.owner_id, threadId: r.thread_id, company: r.company, goal: r.goal, everyHours: r.every_hours }));
+      return rows.map((r) => ({ planId: r.plan_id, ownerId: r.owner_id, threadId: r.thread_id, company: r.company, goal: r.goal, everyHours: r.every_hours, notify: r.notify_email === 1 }));
+    },
+
+    async setWatchNotify(planId: string, ownerId: string, notify: boolean): Promise<Watch | null> {
+      const { rows } = await pool.query<WatchRow>(`UPDATE plan_watches SET notify_email = $3 WHERE plan_id = $1 AND owner_id = $2 RETURNING *`, [planId, ownerId, notify ? 1 : 0]);
+      return rows[0] ? toWatch(rows[0]) : null;
+    },
+
+    async finishNotification(planId: string, result: { ok: boolean; error?: string }, now: Date) {
+      await pool.query(
+        `UPDATE plan_watches SET last_notified_at = CASE WHEN $2::boolean THEN $3::text ELSE last_notified_at END, last_notify_error = $4 WHERE plan_id = $1`,
+        [planId, result.ok, now.toISOString(), result.ok ? null : shortError(result.error)],
+      );
     },
 
     async finishWatch(planId: string, result: { ok: boolean; error?: string; changes?: number }, now: Date) {

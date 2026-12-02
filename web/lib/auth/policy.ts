@@ -23,6 +23,7 @@ export type Action =
   | "profile:read" // what this visitor sells (guests have one too, like plans)
   | "profile:write"
   | "account:update" // change own password
+  | "account:email" // see whether alerts can be emailed, and send yourself a test message
   | "admin:users:read"
   | "admin:users:write";
 
@@ -35,7 +36,7 @@ export interface Principal {
 export type Decision = { allow: true } | { allow: false; status: 401 | 403; error: string; signIn: boolean };
 
 const ADMIN_ONLY: ReadonlySet<Action> = new Set(["admin:users:read", "admin:users:write"]);
-const USER_ONLY: ReadonlySet<Action> = new Set(["account:update", "admin:users:read", "admin:users:write"]);
+const USER_ONLY: ReadonlySet<Action> = new Set(["account:update", "account:email", "admin:users:read", "admin:users:write"]);
 
 export function authorize(p: Principal, action: Action, config: { requireAccount: boolean }): Decision {
   const signIn = { allow: false, status: 401, error: "Sign in required.", signIn: true } as const;
@@ -50,5 +51,5 @@ export function authorize(p: Principal, action: Action, config: { requireAccount
 /** Every action, for tests that walk the whole table. */
 export const ACTIONS: readonly Action[] = [
   "app:use", "agent:run", "voice:transcribe", "plan:list", "plan:read", "plan:write", "plan:delete", "plan:export", "plan:schedule", "plan:share",
-  "profile:read", "profile:write", "account:update", "admin:users:read", "admin:users:write",
+  "profile:read", "profile:write", "account:update", "account:email", "admin:users:read", "admin:users:write",
 ];

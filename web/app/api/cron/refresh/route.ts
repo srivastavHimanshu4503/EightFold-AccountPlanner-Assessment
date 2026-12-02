@@ -4,8 +4,9 @@ import { clientIp, json, rateLimit } from "@/lib/http";
 import { refreshRunning, runDueRefreshes } from "@/lib/refresh";
 
 export const runtime = "nodejs";
-// A refresh runs the whole research agent, which takes minutes. Do not let a platform cut it short where it can be avoided.
-export const maxDuration = 600;
+// A refresh runs the whole research agent (usually under 2 minutes). 300 s is the most Vercel's Hobby plan allows, and
+// the run itself gives up at 4 minutes (lib/refresh.ts), so it ends cleanly before the platform stops it.
+export const maxDuration = 300;
 
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest();
 

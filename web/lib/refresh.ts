@@ -20,7 +20,7 @@ import type { AgentEvent } from "@/lib/schemas";
 import type { DueWatch } from "@/lib/store/types";
 
 /** A run that takes longer than this is abandoned and recorded as failed. */
-const REFRESH_TIMEOUT_MS = 8 * 60_000;
+const REFRESH_TIMEOUT_MS = 4 * 60_000;
 
 export interface RefreshResult {
   planId: string;

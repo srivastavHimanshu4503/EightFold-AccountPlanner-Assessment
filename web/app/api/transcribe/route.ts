@@ -5,7 +5,8 @@ import { clientIp, json, rateLimit } from "@/lib/http";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_BYTES = 8 * 1024 * 1024;
+// Vercel refuses request bodies over 4.5 MB. A 60-second recording (the client's limit) is well under 1 MB.
+const MAX_BYTES = 4 * 1024 * 1024;
 const MIN_BYTES = 1500; // a real recording is bigger than this even at 0.5 s
 // Whisper tends to hallucinate these on silence or noise.
 const JUNK = new Set(["", ".", "you", "bye", "bye.", "thank you.", "thank you", "thanks for watching!", "thanks for watching.", "okay.", "uh", "um", "mm-hmm."]);

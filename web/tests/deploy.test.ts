@@ -1,4 +1,4 @@
-﻿/** Running on Vercel: which database is used, and a clear refusal instead of writing to a file system that is thrown away. */
+/** Running on Vercel: which database is used, and a clear refusal instead of writing to a file system that is thrown away. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "@/lib/env";
 
@@ -26,6 +26,8 @@ describe("which Postgres connection is used", () => {
 describe("on Vercel", () => {
   it("refuses to fall back to SQLite files, and says what to set", async () => {
     vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("DATABASE_URL", ""); // the whole-suite-on-Postgres run sets these for every file
+    vi.stubEnv("DATABASE_URL_UNPOOLED", "");
     const { planStore } = await import("@/lib/db");
     expect(() => planStore()).toThrow(/On Vercel the file system is not kept, so set DATABASE_URL/);
   });

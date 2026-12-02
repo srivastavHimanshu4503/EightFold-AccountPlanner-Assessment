@@ -48,6 +48,7 @@ async function makeCheckpointer(): Promise<PostgresSaver | SqliteSaver> {
     await withSetupLock(pool, () => saver.setup());
     return saver;
   }
+  if (env.onVercel) throw new Error("On Vercel the file system is not kept, so set DATABASE_URL (Postgres) for conversation memory.");
   fs.mkdirSync(DATA_DIR, { recursive: true });
   return SqliteSaver.fromConnString(path.join(DATA_DIR, "checkpoints.db"));
 }

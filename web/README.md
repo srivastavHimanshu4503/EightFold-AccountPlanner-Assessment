@@ -27,6 +27,18 @@ docker compose up --build           # http://localhost:3000
 - With the default SQLite storage, run one container per volume: SQLite does not support several servers writing to the same files. To run several instances, use Postgres (next section).
 - Behind a reverse proxy, forward `Host`/`X-Forwarded-Host` and `X-Forwarded-Proto` so redirects and the `Secure` cookie flag are right, and terminate TLS there (the microphone needs HTTPS).
 
+## Deploy to Vercel
+
+Vercel runs the app as serverless functions with a read-only file system, so it must use Postgres. The app refuses to start on Vercel without `DATABASE_URL` rather than losing data.
+
+1. **Import the repository** (Add New, Project) and set **Root Directory** to `web`. The repository root holds the older Python app. Framework, build command and Node.js 22 are picked up from `web/`.
+2. **Add a database.** In the project, open **Storage**, add **Neon** (Postgres) from the Marketplace and connect it to the project. It sets `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (direct). The app uses the direct one, because migrations hold a session lock that Neon's pooler cannot keep. Set `PG_POOL_MAX=3` so many function instances stay inside the database's connection limit.
+3. **Set environment variables** (Settings, Environment Variables, Production): the model and search keys, `AUTH_SECRET` (new, 32+ random characters, required with Postgres), `CRON_SECRET`, the SMTP settings, `APP_URL=https://<project>.vercel.app`, and for a public address `REQUIRE_ACCOUNT=true`, `ADMIN_EMAILS=<you>` and `ALLOW_REGISTRATION=false`.
+4. **Redeploy**, then check `https://<project>.vercel.app/api/healthz` (`{"ok":true}`), sign up with your admin address, and send a test email from **Account settings**.
+5. **Scheduler.** Add the `PLANNER_URL` repository secret on GitHub with the production address. `CRON_SECRET` there must equal Vercel's. Run **Scheduled re-research** once from the Actions tab.
+
+Limits on Vercel: a function may run for 300 s on the Hobby plan (a research run takes about 30 to 90 s; keep `CRON_BATCH=1`), and request bodies are capped at 4.5 MB (voice recordings stop at 60 s, well under 1 MB). Per-address rate limits are kept per function instance, so they are weaker than on one server; the account lockout is in the database and is not affected. The Hobby plan is for non-commercial use; selling the service needs Pro. Vercel's default Deployment Protection covers preview URLs only, so the scheduler can reach the production address; if you protect production too, the scheduled call is refused.
+
 ## Run on Postgres (several instances)
 
 By default plans and the agent's conversation memory are SQLite files under `DATA_DIR`. Set `DATABASE_URL` and both move to Postgres, so any number of instances can serve the same users.

@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseCookie } from "@/lib/cookies";
+import { env } from "@/lib/env";
 import { DATA_DIR } from "@/lib/paths";
 
 export const COOKIE = "ap_uid";
@@ -27,7 +28,7 @@ function secret(): Buffer {
   if (fromEnv && fromEnv.length >= 16) return (g.__authSecret = Buffer.from(fromEnv));
 
   // Each instance would otherwise invent its own key file, and a cookie signed by one would be rejected by the others.
-  if (process.env.DATABASE_URL?.trim()) {
+  if (env.databaseUrl) {
     throw new Error("AUTH_SECRET (16+ random characters) is required when DATABASE_URL is set, so every instance signs cookies with the same key.");
   }
 

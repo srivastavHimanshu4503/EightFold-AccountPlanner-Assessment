@@ -13,6 +13,8 @@ process.env.AUTH_SECRET = "test-secret-test-secret-test-secret";
 
 // Tests use SQLite unless asked otherwise. TEST_BACKEND=postgres (with TEST_DATABASE_URL) runs the whole suite on Postgres.
 delete process.env.DATABASE_URL;
+delete process.env.DATABASE_URL_UNPOOLED;
+delete process.env.VERCEL;
 if (process.env.TEST_BACKEND === "postgres") {
   if (!process.env.TEST_DATABASE_URL) throw new Error("TEST_BACKEND=postgres needs TEST_DATABASE_URL.");
   // Test files run in parallel and some change global state (for example "the only administrator"), so each file

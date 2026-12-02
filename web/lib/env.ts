@@ -52,8 +52,17 @@ export const env = {
     return [...new Set([...order.filter((id) => id !== "duckduckgo"), "duckduckgo" as const])];
   },
   /** When set, plans and conversation memory live in this Postgres database instead of local SQLite files. */
+  /**
+   * The Postgres connection string. DATABASE_URL_UNPOOLED wins when both are set: the Neon integration on Vercel sets
+   * DATABASE_URL to its pooler (PgBouncer in transaction mode), which cannot hold the session advisory lock that
+   * migrations and the LangGraph checkpointer setup take, and a lock left behind would block every later start.
+   */
   get databaseUrl() {
-    return clean(process.env.DATABASE_URL);
+    return clean(process.env.DATABASE_URL_UNPOOLED) || clean(process.env.DATABASE_URL);
+  },
+  /** True on Vercel, where the file system is read-only and not kept between requests. */
+  get onVercel() {
+    return clean(process.env.VERCEL) === "1";
   },
   /** Bearer token the scheduler (cron) must present to POST /api/cron/refresh. 16+ characters, or scheduling is off. */
   get cronSecret() {

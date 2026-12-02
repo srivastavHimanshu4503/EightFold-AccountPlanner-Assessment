@@ -32,7 +32,15 @@ export function backend(): "postgres" | "sqlite" {
 }
 
 /** The plan store for this process. A failed start (database not reachable yet) is retried on the next call. */
+/** SQLite keeps everything in files, which a serverless platform throws away. Say so instead of failing on a write. */
+function assertPersistentStorage() {
+  if (env.onVercel && !env.databaseUrl) {
+    throw new Error("On Vercel the file system is not kept, so set DATABASE_URL (Postgres, for example Neon from the Vercel Marketplace). See README, Deploy to Vercel.");
+  }
+}
+
 export function planStore(): Promise<PlanStore> {
+  assertPersistentStorage();
   if (!g.__planStore) {
     const start = env.databaseUrl ? createPostgresStore(pgPool()) : Promise.resolve(createSqliteStore(db()));
     g.__planStore = start.catch((err) => {

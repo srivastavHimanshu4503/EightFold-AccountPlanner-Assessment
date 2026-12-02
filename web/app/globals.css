@@ -1,0 +1,198 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens: Crisp Slate & Cobalt Executive. The first block is the specification in design.md, verbatim.
+ * The semantic names below it (--card, --primary, ...) are what components use, and alias those tokens, so a colour
+ * is changed in exactly one place.
+ */
+:root {
+  /* Surfaces */
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-surface-subtle: #F1F5F9;
+  --bg-sidebar: #0F172A;
+  --bg-sidebar-active: #1E293B;
+
+  /* Borders & Elevation */
+  --border-default: #E2E8F0;
+  --border-subtle: #F1F5F9;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.08);
+
+  /* Typography */
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --text-sidebar: #CBD5E1;
+  --text-sidebar-muted: #94A3B8;
+
+  /* Brand & Semantic Accents */
+  --brand-cobalt: #2563EB;
+  --brand-cobalt-hover: #1D4ED8;
+  --brand-cobalt-tint: #EFF6FF;
+  --edge-text: #047857;
+  --edge-bg: #D1FAE5;
+  --negative-text: #B91C1C;
+
+  /* Radii & Layout */
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-pill: 9999px;
+  --sidebar-width: 216px;
+
+  /* Aliases used by components */
+  --background: var(--bg-canvas);
+  --foreground: var(--text-primary);
+  --card: var(--bg-surface);
+  --card-foreground: var(--text-primary);
+  --muted: var(--bg-surface-subtle);
+  --muted-foreground: var(--text-muted);
+  --border: var(--border-default);
+  --primary: var(--brand-cobalt);
+  --primary-foreground: #FFFFFF;
+  --accent: var(--brand-cobalt-tint);
+  --accent-foreground: var(--brand-cobalt-hover);
+  --success: var(--edge-text);
+  --warning: #B45309;
+  --danger: var(--negative-text);
+
+  /* Chart series: cobalt first, then slate and restrained companions. */
+  --chart-1: #2563EB;
+  --chart-2: #475569;
+  --chart-3: #0E7490;
+  --chart-4: #94A3B8;
+  --chart-5: #B45309;
+  --grid: #E2E8F0;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-ink-2: var(--text-secondary);
+  --color-sidebar: var(--bg-sidebar);
+  --color-sidebar-active: var(--bg-sidebar-active);
+  --color-sidebar-text: var(--text-sidebar);
+  --color-sidebar-muted: var(--text-sidebar-muted);
+  --color-cobalt-hover: var(--brand-cobalt-hover);
+  --color-edge: var(--edge-text);
+  --color-edge-bg: var(--edge-bg);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
+  --shadow-surface: var(--shadow-card);
+  --shadow-pop: var(--shadow-popover);
+}
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Browser surfaces that would otherwise keep their defaults. */
+::selection {
+  background: #BFDBFE;
+  color: var(--text-primary);
+}
+input, textarea {
+  caret-color: var(--brand-cobalt);
+}
+/* In the base layer so utility classes (outline-none, border-primary, border-transparent) can override them. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--brand-cobalt);
+    outline-offset: 2px;
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+}
+
+/* Slim scrollbars that follow the theme. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* Rendered Markdown (assistant replies). */
+.md > * + * {
+  margin-top: 0.6rem;
+}
+.md ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.md ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+.md li + li {
+  margin-top: 0.2rem;
+}
+.md a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.md code {
+  background: var(--muted);
+  border-radius: 0.3rem;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.85em;
+}
+.md strong {
+  font-weight: 600;
+}
+.md h1, .md h2, .md h3 {
+  font-weight: 600;
+  margin-top: 0.8rem;
+}
+.md table {
+  width: 100%;
+  font-size: 0.85rem;
+  border-collapse: collapse;
+}
+.md th, .md td {
+  border: 1px solid var(--border);
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+.pulse-dot {
+  animation: pulse-dot 1.1s ease-in-out infinite;
+}
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.fade-up {
+  animation: fade-up 0.25s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot, .fade-up { animation: none; }
+}

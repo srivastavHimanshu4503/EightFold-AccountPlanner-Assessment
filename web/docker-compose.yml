@@ -1,0 +1,17 @@
+# Usage: copy .env.example to .env.local, fill it in, then `docker compose up --build`.
+services:
+  planner:
+    build: .
+    image: account-planner:latest
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.local
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - planner-data:/data
+    restart: unless-stopped
+
+volumes:
+  planner-data:

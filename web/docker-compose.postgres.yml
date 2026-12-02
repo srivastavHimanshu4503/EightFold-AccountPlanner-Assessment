@@ -1,0 +1,32 @@
+# Runs the planner against Postgres instead of local SQLite files, which is what lets several instances share data.
+#
+#   POSTGRES_PASSWORD=<letters and digits> AUTH_SECRET=<20+ random characters> \
+#     docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+#
+# AUTH_SECRET must be identical on every instance, because it signs the browser cookie that owns each user's plans.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: planner
+      POSTGRES_USER: planner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (letters and digits only, it goes into a URL)}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner -d planner"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  planner:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://planner:${POSTGRES_PASSWORD}@postgres:5432/planner
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET to 20+ random characters, the same on every instance}
+
+volumes:
+  pg-data:

@@ -1,0 +1,47 @@
+name: Scheduled re-research
+
+# Calls the app's refresh endpoint twice a day, at 00:17 and 12:17 UTC. The endpoint only re-researches plans whose
+# schedule is due (daily at most), so a call with nothing due costs nothing: no model call, no search. Plans are due
+# 2 hours before their full interval (SCHEDULE_SLACK_HOURS), so a daily plan keeps the same slot every day.
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   PLANNER_URL   the app's public address, e.g. https://planner.example.com (GitHub cannot reach localhost)
+#   CRON_SECRET   the same value as CRON_SECRET on the server (16+ characters)
+# Without them the job reports "not configured" and stops, so a fork or a fresh clone never fails or calls anything.
+
+on:
+  schedule:
+    - cron: "17 */12 * * *" # 00:17 and 12:17 UTC (GitHub may start it a little late)
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: scheduled-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Call the refresh endpoint
+        env:
+          PLANNER_URL: ${{ secrets.PLANNER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$PLANNER_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::notice::Scheduled re-research is not configured (set the PLANNER_URL and CRON_SECRET secrets)."
+            exit 0
+          fi
+          # 409 means a refresh is already running on the server: not an error, the next hour picks up what is due.
+          status=$(curl -sS -o response.json -w '%{http_code}' --max-time 900 -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" "${PLANNER_URL%/}/api/cron/refresh")
+          echo "HTTP $status"
+          # Counts only. Action logs can be read by anyone who can see the repository, so no company names or errors
+          # (which can name the company) are printed. The app shows each plan's last result next to Re-research.
+          jq -c '{claimed, refreshed, failed, emailed: ([.results[]? | select(.email == "sent")] | length), emailFailed: ([.results[]? | select(.email == "failed")] | length)}' response.json 2>/dev/null || echo "(no JSON body)"
+          case "$status" in
+            200|409) exit 0 ;;
+            *) echo "::error::The refresh endpoint answered HTTP $status."; exit 1 ;;
+          esac

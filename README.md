@@ -84,7 +84,7 @@ TTL Cache               Adaptive Retry Loop
 | | |
 |---|---|
 | Chat UI | Chainlit |
-| LLM | Groq — `llama-3.3-70b-versatile` |
+| LLM | Groq — `openai/gpt-oss-120b` |
 | Voice | Groq Whisper — `whisper-large-v3` |
 | Search | SerpAPI (primary) · DuckDuckGo `ddgs` (fallback) |
 | PDF | fpdf2 |

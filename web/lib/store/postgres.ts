@@ -6,8 +6,8 @@
  */
 import type pg from "pg";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
-import { MAX_WATCHES, SHARE_TTL_MS, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
-import { addHours, shortError, toWatch, type WatchRow } from "./watch";
+import { MAX_WATCHES, SCHEDULE_SLACK_HOURS, SHARE_TTL_MS, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
+import { nextRunAt, shortError, toWatch, type WatchRow } from "./watch";
 import { addMs, nextFailureState, toRecord, toShare, toUser, type ShareRow, type UserRow } from "./accounts";
 import { migratePostgres } from "./migrations";
 
@@ -186,7 +186,7 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
               `INSERT INTO plan_watches (plan_id, owner_id, every_hours, next_run_at) VALUES ($1, $2, $3, $4)
                ON CONFLICT (plan_id) DO UPDATE SET every_hours = EXCLUDED.every_hours, next_run_at = EXCLUDED.next_run_at
                RETURNING *`,
-              [planId, ownerId, everyHours, addHours(new Date(), everyHours)],
+              [planId, ownerId, everyHours, nextRunAt(new Date(), everyHours)],
             );
             result = { ok: true, watch: toWatch(rows[0]) };
           }
@@ -240,9 +240,9 @@ export async function createPostgresStore(pool: pg.Pool): Promise<PlanStore> {
       await pool.query(
         `UPDATE plan_watches SET last_run_at = $2::text, last_status = $3, last_error = $4,
            last_changes = CASE WHEN $5::boolean THEN $6::integer ELSE last_changes END,
-           next_run_at = to_char((($2::text)::timestamptz + every_hours * interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+           next_run_at = to_char((($2::text)::timestamptz + (every_hours - $7::integer) * interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
          WHERE plan_id = $1`,
-        [planId, now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok, result.changes ?? null],
+        [planId, now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok, result.changes ?? null, SCHEDULE_SLACK_HOURS],
       );
     },
 

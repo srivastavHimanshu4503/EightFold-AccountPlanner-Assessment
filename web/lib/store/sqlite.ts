@@ -4,7 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { AccountPlan, ChartBundle } from "@/lib/schemas";
 import { MAX_WATCHES, SHARE_TTL_MS, WATCH_LEASE_MS, type AdminChange, type CreateUserResult, type DueWatch, type PlanRow, type PlanStore, type PreviousPlan, type Role, type SessionInfo, type SetWatchResult, type User, type UserRecord, type Watch } from "./types";
-import { addHours, shortError, toWatch, type WatchRow } from "./watch";
+import { nextRunAt, shortError, toWatch, type WatchRow } from "./watch";
 import { addMs, nextFailureState, toRecord, toShare, toUser, type ShareRow, type UserRow } from "./accounts";
 import { migrateSqlite } from "./migrations";
 
@@ -148,7 +148,7 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
             `INSERT INTO plan_watches (plan_id, owner_id, every_hours, next_run_at) VALUES (?, ?, ?, ?)
              ON CONFLICT(plan_id) DO UPDATE SET every_hours = excluded.every_hours, next_run_at = excluded.next_run_at`,
           )
-          .run(planId, ownerId, everyHours, addHours(new Date(), everyHours));
+          .run(planId, ownerId, everyHours, nextRunAt(new Date(), everyHours));
         const row = conn.prepare(`SELECT * FROM plan_watches WHERE plan_id = ?`).get(planId) as WatchRow;
         return { ok: true, watch: toWatch(row) };
       })();
@@ -196,7 +196,7 @@ export function createSqliteStore(conn: Database.Database): PlanStore {
              last_changes = CASE WHEN ? THEN ? ELSE last_changes END, next_run_at = ?
            WHERE plan_id = ?`,
         )
-        .run(now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok ? 1 : 0, result.changes ?? null, addHours(now, row.every_hours), planId);
+        .run(now.toISOString(), result.ok ? "ok" : "failed", result.ok ? null : shortError(result.error), result.ok ? 1 : 0, result.changes ?? null, nextRunAt(now, row.every_hours), planId);
     },
 
     // ── accounts and sessions ───────────────────────────────────────────────

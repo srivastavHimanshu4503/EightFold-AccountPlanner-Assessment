@@ -167,7 +167,7 @@ curl -X POST https://your-host/api/cron/refresh -H "Authorization: Bearer $CRON_
 # {"claimed":1,"refreshed":1,"failed":0,"results":[{"planId":"...","company":"Notion","ok":true,"version":2,"changes":3}]}
 ```
 
-Call it every 15 to 60 minutes (cron, GitHub Actions `schedule`, or your platform's scheduler). Each call refreshes at most `CRON_BATCH` plans that are due, one after another, and a call takes minutes when something is due. Without `CRON_SECRET` the endpoint answers 503 and the schedule control is hidden.
+Call it every 1 to 12 hours (cron, GitHub Actions `schedule`, or your platform's scheduler). A plan becomes due 2 hours before its full interval, so with a scheduler that calls every 12 hours a daily plan runs once a day on the same call. Each call refreshes at most `CRON_BATCH` plans that are due, one after another, and a call takes minutes when something is due. Without `CRON_SECRET` the endpoint answers 503 and the schedule control is hidden.
 
 - **Several instances are safe.** A plan being refreshed is leased, so two instances that are called at the same moment never refresh the same plan (Postgres uses `FOR UPDATE SKIP LOCKED`). If a run dies, the plan is picked up again after 30 minutes.
 - **Failures do not loop.** A failed refresh is recorded with its reason and tried again one full interval later. A refresh also fails, leaving the plan untouched, when the web search returns nothing, so a plan is never replaced by one written from model memory.
@@ -177,7 +177,7 @@ Call it every 15 to 60 minutes (cron, GitHub Actions `schedule`, or your platfor
 
 ### Running the schedule with GitHub Actions
 
-`.github/workflows/refresh.yml` calls the endpoint at minute 17 of every hour. An hour with nothing due costs nothing (no model call, no search). It needs the app at a public address: GitHub cannot reach `localhost`.
+`.github/workflows/refresh.yml` calls the endpoint twice a day, at 00:17 and 12:17 UTC. A call with nothing due costs nothing (no model call, no search). A plan is due 2 hours before its full interval, so a daily plan keeps the same slot each day even when GitHub starts the job late, rather than slipping to every 36 hours. It needs the app at a public address: GitHub cannot reach `localhost`. GitHub runs scheduled workflows only from the default branch (`main`).
 
 1. In the repository, open **Settings, Secrets and variables, Actions** and add `PLANNER_URL` (for example `https://planner.example.com`) and `CRON_SECRET` (the same value as on the server).
 2. Run it once by hand from the **Actions** tab (**Scheduled re-research, Run workflow**) and check the log line, for example `{"claimed":0,"refreshed":0,"failed":0,"emailed":0,"emailFailed":0}`.
@@ -202,6 +202,8 @@ Any SMTP provider works (Nodemailer). With [Brevo](https://www.brevo.com) (free 
    MAIL_FROM=Account Planner <alerts@yourdomain.com>
    APP_URL=https://planner.example.com   # where the email links point; optional
    ```
+
+   The other common names work too: `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM`, `SMTP_SECURITY` (`starttls`, `tls`, or `none` for localhost only) and `EMAIL_PROVIDER=smtp`.
 
 4. Restart, open **Account settings** and press **Send a test email**.
 

@@ -1,7 +1,8 @@
 name: Scheduled re-research
 
-# Calls the app's refresh endpoint once an hour. The endpoint only re-researches plans whose schedule is due
-# (daily at most), so an hour with nothing due costs nothing: no model call, no search.
+# Calls the app's refresh endpoint twice a day, at 00:17 and 12:17 UTC. The endpoint only re-researches plans whose
+# schedule is due (daily at most), so a call with nothing due costs nothing: no model call, no search. Plans are due
+# 2 hours before their full interval (SCHEDULE_SLACK_HOURS), so a daily plan keeps the same slot every day.
 #
 # Needs two repository secrets (Settings > Secrets and variables > Actions):
 #   PLANNER_URL   the app's public address, e.g. https://planner.example.com (GitHub cannot reach localhost)
@@ -10,7 +11,7 @@ name: Scheduled re-research
 
 on:
   schedule:
-    - cron: "17 * * * *" # minute 17 of every hour (GitHub may start it a few minutes late)
+    - cron: "17 */12 * * *" # 00:17 and 12:17 UTC (GitHub may start it a little late)
   workflow_dispatch: {}
 
 permissions: {}

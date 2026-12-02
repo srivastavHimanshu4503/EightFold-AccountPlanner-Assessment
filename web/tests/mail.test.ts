@@ -45,10 +45,28 @@ describe("mail settings", () => {
     ["a sender with a line break (header injection)", { ...brevo, MAIL_FROM: "a@b.com\r\nBcc: victim@x.com" }, /MAIL_FROM/],
     ["a sender that is not an address", { ...brevo, MAIL_FROM: "alerts" }, /MAIL_FROM/],
     ["a bad port", { ...brevo, SMTP_PORT: "99999" }, /SMTP_PORT/],
-    ["a login without a password", { ...brevo, SMTP_PASS: "" }, /both SMTP_USER and SMTP_PASS/],
+    ["a login without a password", { ...brevo, SMTP_PASS: "" }, /SMTP_PASSWORD \(or SMTP_PASS\) is empty/],
+    ["a password without a login", { ...brevo, SMTP_USER: "" }, /both SMTP_USER and SMTP_PASS/],
     ["a host with a path in it", { ...brevo, SMTP_HOST: "smtp.example.com/x" }, /host name/],
   ])("reject %s", (_n, e, problem) => {
     expect(readMailConfig(e)).toMatchObject({ ok: false, problem: expect.stringMatching(problem) });
+  });
+
+  it("accept the other common names: SMTP_USERNAME, SMTP_PASSWORD, EMAIL_FROM, SMTP_SECURITY, EMAIL_PROVIDER", () => {
+    const yours = { EMAIL_PROVIDER: "smtp", EMAIL_FROM: "alerts@example.com", SMTP_HOST: "smtp-relay.brevo.com", SMTP_PORT: "587", SMTP_SECURITY: "starttls", SMTP_USERNAME: "c1@smtp-brevo.com", SMTP_PASSWORD: "key" };
+    expect(readMailConfig(yours)).toEqual({ ok: true, config: { host: "smtp-relay.brevo.com", port: 587, secure: false, requireTLS: true, user: "c1@smtp-brevo.com", pass: "key", from: "alerts@example.com" } });
+    // The password is the one value left to fill in: say exactly that.
+    expect(readMailConfig({ ...yours, SMTP_PASSWORD: "" })).toEqual({ ok: false, problem: "SMTP_PASSWORD (or SMTP_PASS) is empty." });
+  });
+
+  it("follow SMTP_SECURITY, and allow none only for this machine", () => {
+    expect(readMailConfig({ ...brevo, SMTP_SECURITY: "tls" })).toMatchObject({ ok: true, config: { port: 465, secure: true, requireTLS: false } });
+    expect(readMailConfig({ ...brevo, SMTP_SECURITY: "SSL", SMTP_PORT: "2465" })).toMatchObject({ ok: true, config: { port: 2465, secure: true } });
+    expect(readMailConfig({ ...brevo, SMTP_SECURITY: "starttls", SMTP_HOST: "localhost" })).toMatchObject({ ok: true, config: { requireTLS: true } });
+    expect(readMailConfig({ ...brevo, SMTP_SECURITY: "none" })).toMatchObject({ ok: false, problem: expect.stringMatching(/only allowed/) });
+    expect(readMailConfig({ ...brevo, SMTP_SECURITY: "none", SMTP_HOST: "127.0.0.1" })).toMatchObject({ ok: true, config: { secure: false, requireTLS: false } });
+    expect(readMailConfig({ ...brevo, SMTP_SECURITY: "maybe" })).toMatchObject({ ok: false, problem: expect.stringMatching(/starttls, tls or none/) });
+    expect(readMailConfig({ ...brevo, EMAIL_PROVIDER: "sendgrid" })).toMatchObject({ ok: false, problem: expect.stringMatching(/not supported/) });
   });
 
   it("read APP_URL only when it is an http(s) address, without a trailing slash", () => {

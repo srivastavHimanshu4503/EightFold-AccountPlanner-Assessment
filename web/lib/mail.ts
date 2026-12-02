@@ -2,11 +2,13 @@
  * Outgoing email over SMTP (Nodemailer). Any SMTP provider works: Brevo, Gmail, Amazon SES, Resend, or a local catcher
  * such as Mailpit. Nothing here is provider-specific.
  *
- *   SMTP_HOST   smtp-relay.brevo.com
- *   SMTP_PORT   587 (STARTTLS, the default) or 465 (TLS from the first byte)
- *   SMTP_USER   the SMTP login your provider gives you
- *   SMTP_PASS   the SMTP key or password (never the account password if the provider offers keys)
- *   MAIL_FROM   "Account Planner <alerts@yourdomain.com>": an address the provider has verified
+ *   SMTP_HOST       smtp-relay.brevo.com
+ *   SMTP_PORT       587 (STARTTLS, the default) or 465 (TLS from the first byte)
+ *   SMTP_SECURITY   optional: starttls | tls | none. Inferred from the port when unset. "none" only for localhost.
+ *   SMTP_USER       the SMTP login your provider gives you            (also read as SMTP_USERNAME)
+ *   SMTP_PASS       the SMTP key or password                          (also read as SMTP_PASSWORD)
+ *   MAIL_FROM       "Account Planner <alerts@yourdomain.com>", verified by the provider (also read as EMAIL_FROM)
+ *   EMAIL_PROVIDER  optional; "smtp" is the only value
  *
  * Encryption is required for every host except this machine (localhost), so a typo cannot send a password in clear.
  */
@@ -37,24 +39,31 @@ const FROM = /^(?:[^<>\r\n]{0,80}<[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+>|[^\s<>@]+@[^\s
 
 /** The SMTP settings, or why they are not usable. Pure, so the rules are tested without a server. */
 export function readMailConfig(e: Record<string, string | undefined> = process.env): { ok: true; config: MailConfig } | { ok: false; problem: string } {
+  const provider = clean(e.EMAIL_PROVIDER).toLowerCase();
+  if (provider && provider !== "smtp") return { ok: false, problem: `EMAIL_PROVIDER "${oneLine(provider, 20)}" is not supported. Use smtp (any SMTP service, Brevo included).` };
   const host = clean(e.SMTP_HOST);
-  const from = clean(e.MAIL_FROM);
+  const from = clean(e.MAIL_FROM) || clean(e.EMAIL_FROM);
   if (!host && !from) return { ok: false, problem: "Email is not set up (SMTP_HOST and MAIL_FROM are empty)." };
   if (!host) return { ok: false, problem: "SMTP_HOST is empty." };
   if (!/^[A-Za-z0-9.-]+$|^\[?[0-9a-fA-F:.]+\]?$/.test(host)) return { ok: false, problem: "SMTP_HOST is not a host name." };
   if (!from || !FROM.test(from)) return { ok: false, problem: 'MAIL_FROM must be an address, or "Name <address>".' };
 
+  const security = clean(e.SMTP_SECURITY).toLowerCase().replace("ssl", "tls");
+  if (security && !["starttls", "tls", "none"].includes(security)) return { ok: false, problem: "SMTP_SECURITY must be starttls, tls or none." };
   const rawPort = clean(e.SMTP_PORT);
-  const port = rawPort ? Number(rawPort) : 587;
+  const port = rawPort ? Number(rawPort) : security === "tls" ? 465 : 587;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, problem: "SMTP_PORT must be a port number." };
 
-  const user = clean(e.SMTP_USER);
-  const pass = clean(e.SMTP_PASS);
-  if (!!user !== !!pass) return { ok: false, problem: "Set both SMTP_USER and SMTP_PASS, or neither." };
+  const user = clean(e.SMTP_USER) || clean(e.SMTP_USERNAME);
+  const pass = clean(e.SMTP_PASS) || clean(e.SMTP_PASSWORD);
+  if (!!user !== !!pass) return { ok: false, problem: user ? "SMTP_PASSWORD (or SMTP_PASS) is empty." : "Set both SMTP_USER and SMTP_PASS, or neither." };
 
   const local = LOOPBACK.has(host.toLowerCase());
-  const secure = port === 465;
-  return { ok: true, config: { host, port, secure, requireTLS: !secure && !local, user, pass, from } };
+  if (security === "none" && !local) return { ok: false, problem: "SMTP_SECURITY=none is only allowed for a mail server on this machine (localhost)." };
+  const secure = security ? security === "tls" : port === 465;
+  // STARTTLS is mandatory unless TLS is on from the start, or the server is on this machine and encryption was not asked for.
+  const requireTLS = !secure && (security === "starttls" || !local);
+  return { ok: true, config: { host, port, secure, requireTLS, user, pass, from } };
 }
 
 export const mailConfigured = () => readMailConfig().ok;

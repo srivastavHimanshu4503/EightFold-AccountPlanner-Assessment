@@ -1,5 +1,5 @@
 /** Pieces of the watch (scheduled re-research) logic that both stores share. */
-import type { Watch } from "./types";
+import { SCHEDULE_SLACK_HOURS, type Watch } from "./types";
 
 export interface WatchRow {
   plan_id: string;
@@ -30,6 +30,9 @@ export function toWatch(r: WatchRow): Watch {
 }
 
 export const addHours = (from: Date, hours: number) => new Date(from.getTime() + hours * 3_600_000).toISOString();
+
+/** When a plan on an `everyHours` schedule is next due, counted from `from` (see SCHEDULE_SLACK_HOURS). */
+export const nextRunAt = (from: Date, everyHours: number) => addHours(from, everyHours - SCHEDULE_SLACK_HOURS);
 
 /** Error text is stored for display, so keep it short and single-line. */
 export const shortError = (e: string | undefined) => (e ? e.replace(/\s+/g, " ").trim().slice(0, 300) : null);

@@ -729,7 +729,7 @@ describe("scheduled re-research", () => {
     // The outcome is recorded and the next run is a full interval away.
     const w = (await getWatch(plan.id, OWNER))!;
     expect(w).toMatchObject({ lastStatus: "ok", lastChanges: results[0].changes });
-    expect(Date.parse(w.nextRunAt) - Date.now()).toBeGreaterThan(23 * HOUR);
+    expect(Date.parse(w.nextRunAt) - Date.now()).toBeGreaterThan(21 * HOUR); // a day, less the 2-hour slack
     expect((await listPlans(OWNER)).find((p) => p.id === plan.id)?.watch).toMatchObject({ everyHours: 24, lastStatus: "ok" });
   });
 

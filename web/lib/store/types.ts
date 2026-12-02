@@ -23,6 +23,12 @@ export interface Watch {
 export const WATCH_INTERVALS = [24, 168, 720] as const;
 /** Scheduled plans per owner. */
 export const MAX_WATCHES = 5;
+/**
+ * A plan is due this much before a full interval has passed. The scheduler only calls in every few hours (every 12 on
+ * GitHub Actions, which can also start a little late), so a plan due a few minutes after one call would otherwise
+ * wait for the next: a daily plan would slip to every 36 hours. Two hours early keeps it on the same slot every day.
+ */
+export const SCHEDULE_SLACK_HOURS = 2;
 /** How long a claimed refresh may run before another scheduler call may pick it up again. */
 export const WATCH_LEASE_MS = 30 * 60 * 1000;
 

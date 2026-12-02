@@ -1,10 +1,12 @@
 /** Scheduled re-research: the behaviour both plan stores must share. Called from the SQLite and Postgres test files. */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { PlanStore } from "@/lib/store/types";
+import { SCHEDULE_SLACK_HOURS, type PlanStore } from "@/lib/store/types";
 import { EMPTY_CHARTS, UUID_A, UUID_B, makePlan } from "./fixtures";
 import type { StoreHandle } from "./store.contract";
 
 const HOUR = 3_600_000;
+/** A plan is due SLACK hours before its full interval, so it lands on the same scheduler slot (see SCHEDULE_SLACK_HOURS). */
+const SLACK = SCHEDULE_SLACK_HOURS;
 const ids = Array.from({ length: 8 }, (_, i) => `4000000${i}-0000-4000-8000-000000000000`);
 
 export function defineWatchContract(label: string, make: () => Promise<StoreHandle>) {
@@ -30,8 +32,8 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
       expect(res.ok).toBe(true);
       const w = (res as { watch: { planId: string; everyHours: number; nextRunAt: string } }).watch;
       expect(w).toMatchObject({ planId: UUID_A, everyHours: 168 });
-      expect(Date.parse(w.nextRunAt) - before).toBeGreaterThan(168 * HOUR - 5_000);
-      expect(Date.parse(w.nextRunAt) - before).toBeLessThan(168 * HOUR + 5_000);
+      expect(Date.parse(w.nextRunAt) - before).toBeGreaterThan((168 - SLACK) * HOUR - 5_000);
+      expect(Date.parse(w.nextRunAt) - before).toBeLessThan((168 - SLACK) * HOUR + 5_000);
 
       expect((await s.getWatch(UUID_A, "alice"))?.everyHours).toBe(168);
       expect(await s.getWatch(UUID_A, "bob")).toBeNull();
@@ -72,7 +74,7 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
       await s.setWatch(UUID_A, "alice", 24);
       const now = Date.now();
 
-      expect(await s.claimDueWatches(new Date(now + 23 * HOUR), 5)).toEqual([]); // not due yet
+      expect(await s.claimDueWatches(new Date(now + (23 - SLACK) * HOUR), 5)).toEqual([]); // not due yet
 
       const due = await s.claimDueWatches(new Date(now + 25 * HOUR), 5);
       expect(due).toEqual([{ planId: UUID_A, ownerId: "alice", threadId: `sess-${UUID_A.slice(0, 8)}`, company: "Acme", goal: "Sell fraud detection", everyHours: 24, notify: false }]);
@@ -106,12 +108,32 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
       expect(await s.getWatch(UUID_A, "alice")).toEqual({
         planId: UUID_A,
         everyHours: 168,
-        nextRunAt: "2027-03-08T10:00:00.000Z",
+        nextRunAt: "2027-03-08T08:00:00.000Z", // a week, less the slack
         lastRunAt: "2027-03-01T10:00:00.000Z",
         lastStatus: "ok",
         lastChanges: 7,
         notify: false,
       });
+    });
+
+    it("keeps a daily plan on the same slot of a scheduler that calls every 12 hours, even when it starts late", async () => {
+      await save(UUID_A);
+      await s.setWatch(UUID_A, "alice", 24);
+      // The scheduler calls at 00:17 and 12:17 UTC, up to 40 minutes late, and each refresh takes 10 minutes.
+      let t = Date.parse("2027-03-01T00:17:00.000Z");
+      await s.finishWatch(UUID_A, { ok: true }, new Date(t + 10 * 60_000));
+      const runs: string[] = [];
+      for (let call = 1; call <= 12; call++) {
+        t += 12 * HOUR;
+        const start = new Date(t + ((call * 7) % 41) * 60_000);
+        const due = await s.claimDueWatches(start, 5);
+        if (due.length) {
+          runs.push(start.toISOString().slice(0, 13));
+          await s.finishWatch(UUID_A, { ok: true }, new Date(start.getTime() + 10 * 60_000));
+        }
+      }
+      // Six days, six runs, always on the 00:17 call: once a day, never skipped to 36 hours.
+      expect(runs).toEqual(["2027-03-02T00", "2027-03-03T00", "2027-03-04T00", "2027-03-05T00", "2027-03-06T00", "2027-03-07T00"]);
     });
 
     it("records a failed refresh, keeps the last known change count, and does not retry sooner than the interval", async () => {
@@ -122,7 +144,7 @@ export function defineWatchContract(label: string, make: () => Promise<StoreHand
       const w = (await s.getWatch(UUID_A, "alice"))!;
       expect(w.lastStatus).toBe("failed");
       expect(w.lastChanges).toBe(3);
-      expect(w.nextRunAt).toBe("2027-03-03T10:00:00.000Z");
+      expect(w.nextRunAt).toBe("2027-03-03T08:00:00.000Z");
       expect(w.lastError).toMatch(/^Every provider failed\. x+$/);
       expect(w.lastError!.length).toBeLessThanOrEqual(300);
     });
